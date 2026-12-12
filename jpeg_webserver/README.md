@@ -32,6 +32,13 @@ flowchart LR
   host["host/main.py over USB"] -.uploads pipeline.-> cam
 ```
 
+The host is **not in the frame path**. Frames go camera sensor → RVC2 →
+`VideoEncoder` → `SPIOut` → SPI wires → ESP32; nothing is sent back to the
+Ubuntu box and forwarded on. `host/main.py` creates no output queue and never
+reads frames — after uploading the graph it only sleeps. The pipeline keeps
+running on the RVC2 after the host exits, until the RVC2 loses power, so frames
+can continue with no host attached (a *stale pipeline*).
+
 ## Build the firmware
 
 Requires ESP-IDF **6.1.1**.
@@ -76,6 +83,80 @@ frame 1: complete (22184 bytes)
 `Timeout: no response from remote device...` before the host starts is expected. So are
 `frame drop: unavailable` lines before `HTTP: server on port 80`: the SPI task starts
 first and its frames are dropped until the two frame slots are allocated after WiFi.
+
+## Before resetting or flashing
+
+GPIO 12 is both SPI MISO and the ESP32's MTDI strapping pin, which selects
+VDD_SDIO (3.3 V vs 1.8 V) at every reset. While the RVC2 streams, it drives
+MISO. Resetting the ESP32 in that state can latch 1.8 V: esptool then reports
+`Flash voltage set by a strapping pin: 1.8V`, `flash-id` reads `ff`/`ffff`
+with size Unknown, and the ROM loops on `flash read err, 1000`. Power-cycling the
+ESP32 alone does not clear it, because the RVC2 drives the pin again at the next
+reset. Reset only through `esptool run` or `idf.py flash` — never by pulling
+DTR/RTS through pyserial — and only with no pipeline streaming.
+
+Informational checks: `docker ps --filter name=oak` shows which host, if any,
+holds the device, and `lsusb -d 03e7:` shows `03e7:f63d` (runtime) vs
+`03e7:f63b` (USB boot). Neither proves the bus is idle — a missing `oak`
+container does not mean the RVC2 stopped, because the last uploaded pipeline
+keeps running until it loses power. Check the ESP32 UART instead, with DTR and
+RTS deasserted before opening the port:
+
+```sh
+set +u && source ../set_env.sh
+lsof /dev/ttyUSB0        # must be empty
+python3 - <<'PY'
+import time
+import serial
+
+s = serial.Serial()
+s.port = "/dev/ttyUSB0"
+s.baudrate = 115200
+s.dtr = False
+s.rts = False
+s.timeout = 0.2
+s.open()
+end = time.time() + 4
+while time.time() < end:
+    data = s.read(4096)
+    if data:
+        print(data.decode("utf-8", "replace"), end="")
+s.close()
+PY
+```
+
+| Capture in 4 s | Meaning |
+| --- | --- |
+| `frame N: ... magic=FFD8` and `frame N: complete` | Streaming; do not reset |
+| `Timeout: no response from remote device...` only | Idle; safe to reset |
+| Nothing | ESP32 not logging; treat as unknown and idle the RVC2 |
+
+Frames can exceed the 48 KiB frame-store slots and be dropped as oversize; they
+still prove the RVC2 is driving MISO.
+
+To stop a streaming or stale pipeline, upload an empty one and keep the device
+handle open while resetting:
+
+```sh
+docker run --rm -i --name oak-idle --privileged \
+  -v /dev/bus/usb:/dev/bus/usb \
+  python:3.12-slim \
+  bash -lc 'apt-get update && apt-get install -y --no-install-recommends libusb-1.0-0 \
+            && pip install --no-cache-dir depthai==2.30.0 && python -' <<'PY'
+import time
+
+import depthai as dai
+
+with dai.Device(dai.Pipeline()) as device:
+    print("Connected:", device.getDeviceName(), flush=True)
+    print("idle for 180 s", flush=True)
+    time.sleep(180)
+PY
+```
+
+Wait for `Connected:` and re-sample the UART; no `frame` lines means the bus is
+quiet. Keep `oak-idle` running while the reset or flash completes, then
+`docker rm -f oak-idle` (or let it time out).
 
 ## WiFi and web endpoints
 
@@ -138,11 +219,26 @@ No authentication: any client on the network can read the frames.
 
 ## Run the host pipeline
 
+`host/` is a machine-side Python program, not a firmware module. The OAK-D-IoT
+enumerates in USB boot mode with no `.dap` application in NOR flash, so the
+pipeline must be uploaded at runtime; without a host there is no
+`ColorCamera → VideoEncoder → SPIOut` graph and no frames.
+
+| Host role | What it does |
+| --- | --- |
+| Pipeline uploader | Sends the graph and its camera/encoder/SPIOut settings over USB. |
+| USB owner | Holds the `dai.Device` handle; a second `dai.Device` fails while it is open. |
+| Access boundary | The privileged container gets `/dev/bus/usb` access despite the host's permissions. |
+| Flash/debug console | Separately owns `/dev/ttyUSB0` for `idf.py` and UART logs; that link is not video. |
+| Not a relay | No frames pass through the host; it does not forward, buffer, or re-encode. |
+
 ### Primary: Docker (privileged)
 
-The host USB node is `root:root 0664` and no Luxonis udev rule is installed, so
-the reference runner is a throwaway privileged container that mounts
-`/dev/bus/usb`:
+Docker is a permissions/packaging workaround, not a protocol requirement. The
+host USB node is `root:root 0664` with no Luxonis udev rule and `sudo -n` fails,
+so the reference runner is a throwaway privileged container that mounts
+`/dev/bus/usb`. `python:3.12-slim` also supplies an interpreter DepthAI 2.30.0
+supports: the IDF venv's Python 3.14 has no wheel.
 
 ```sh
 docker run --rm --name oak-host --privileged \
@@ -163,6 +259,11 @@ frame 1: complete (44865 bytes)
 
 `magic=FFD8` is the JPEG SOI marker — that is the proof the ESP32 received real
 MJPEG payloads. Frame sizes vary with scene content.
+
+A stale pipeline produces frames with no host attached, so frames alone do not
+prove the current upload worked. A fresh run needs all three: `Connected:` in
+the host log, frame numbering restarting at 1 after an ESP32 reset, and
+`magic=FFD8` on the frames.
 
 ### Fallback: native udev + venv
 
