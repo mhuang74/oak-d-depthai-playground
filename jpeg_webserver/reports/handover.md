@@ -31,12 +31,12 @@ Read `AGENTS.md` (device, toolchain, strap hazard), `CONTEXT.md` (vocabulary),
 - That image, including the last firmware fix described below, has been **flashed**
   (`Hash`/`Hard resetting`, flash-id `20` = 4 MB, strap `3.3V`) and **booted** on
   `Oaks-IOT` at `192.168.8.138`.
-- Docker: `oak-idle` is running and holds an empty pipeline on the RVC2 (frames are
-  intentionally not flowing). `oak-host` is **not** running.
-- `oak-idle` container deadline is short (`/tmp/oak_idle.py 420` seconds); if it exited,
-  the RVC2 may resume a stale pipeline. Check with `docker ps --filter name=oak`.
-- **Session-bound state:** `oak-idle`, the host runner, UART capture jobs, the omp browser
-  tab, and this eval runtime all die with the session that created them. A successor
+- Docker: **no `oak` containers running** (both were torn down after the acceptance test;
+  `docker ps --filter name=oak` is empty). The RVC2 is therefore idle *for now*, but with
+  no host holding it a stale pipeline can resume streaming on its own. Check with
+  `docker ps --filter name=oak` and idle it again (`/tmp/oak_idle.py`) before any reset.
+- **Session-bound state:** the host runner, `oak-idle`, UART capture jobs, the omp browser
+  tab, and the eval runtime all die with the session that created them. A successor
   session must re-check `docker ps` and restart `oak-idle` if the RVC2 is streaming; the
   ESP32 keeps its firmware and current DHCP lease regardless.
 
