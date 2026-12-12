@@ -1,8 +1,8 @@
 # Hello World Example
 
-Starts a FreeRTOS task to print "Hello World". This project targets the single `esp32` board
-described in the repo-root `AGENTS.md`: an ESP32-WROOM (4 MB flash, DIO, 40 MHz) behind the
-CP2102N on `/dev/ttyUSB0`.
+Starts a FreeRTOS task to print "Hello World". This project targets the single `esp32` board: an
+ESP32-WROOM (4 MB flash, DIO, 40 MHz) behind the CP2102N on `/dev/ttyUSB0`. Board identity and
+shared board facts: repo-root `AGENTS.md`.
 
 ## Building and flashing
 
@@ -52,7 +52,7 @@ GPIO 12 is MISO *and* the ESP32's MTDI strapping pin, which selects VDD_SDIO (3.
 is driving that line — can latch 1.8 V, after which esptool reports "Flash voltage set by a
 strapping pin: 1.8V" and the ROM loops on flash read errors. Reset only through
 `esptool run` or `idf.py flash`, and prefer doing it while no SPI pipeline is streaming.
-`AGENTS.md` records the full failure and recovery.
+[HARDWARE.md](../HARDWARE.md) records the full failure and recovery.
 
 ## Example folder contents
 

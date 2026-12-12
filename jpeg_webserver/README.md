@@ -93,7 +93,8 @@ MISO. Resetting the ESP32 in that state can latch 1.8 V: esptool then reports
 with size Unknown, and the ROM loops on `flash read err, 1000`. Power-cycling the
 ESP32 alone does not clear it, because the RVC2 drives the pin again at the next
 reset. Reset only through `esptool run` or `idf.py flash` — never by pulling
-DTR/RTS through pyserial — and only with no pipeline streaming.
+DTR/RTS through pyserial — and only with no pipeline streaming. Full failure and recovery:
+[HARDWARE.md](../HARDWARE.md).
 
 Informational checks: `docker ps --filter name=oak` shows which host, if any,
 holds the device, and `lsusb -d 03e7:` shows `03e7:f63d` (runtime) vs
@@ -265,6 +266,10 @@ prove the current upload worked. A fresh run needs all three: `Connected:` in
 the host log, frame numbering restarting at 1 after an ESP32 reset, and
 `magic=FFD8` on the frames.
 
+A `magic` other than `FFD8` with frame sizes pinned to round boundaries (e.g. 102400) means the ESP32
+began reading mid-message — normal when it boots into an already-streaming RVC2. Upload a fresh
+pipeline, then reset the ESP32: numbering restarts at 1 and the magic returns to `FFD8`.
+
 ### Fallback: native udev + venv
 
 One-time, as root:
@@ -286,6 +291,17 @@ Unplug/replug the Type-C cable, then:
 Use `/usr/bin/python3` (3.12) rather than the IDF shell's `python3`: DepthAI
 2.30.0 publishes no wheel for Python 3.14. On other hosts, Python 3.10–3.13
 works.
+
+## Teardown
+
+Stop the host runner before the next run or flash:
+
+```sh
+docker rm -f oak-host
+docker ps --filter name=oak-host   # must print nothing
+```
+
+The device stays claimed while the container lives, so the next run fails without this.
 
 ## Layout
 
