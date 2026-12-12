@@ -62,14 +62,16 @@ frame 1: complete (33308 bytes)
 handshake line is idle.
 
 GPIO 12 is MISO *and* the ESP32's MTDI strapping pin, which selects VDD_SDIO (3.3 V vs
-1.8 V) at reset, and the RVC2 drives that line while a pipeline streams. On 2026-12-12 a
-hand-rolled reset — pulling DTR straight through pyserial with the RVC2 live — left the
-board booting `flash read err, 1000` in an `RTCWDT` loop, with `esptool flash-id` reading
-`ff/ffff`. The same image had verified and booted minutes earlier, so read that as a
-reset/strap state, not a damaged flash. Cause is unconfirmed: esptool's own default-reset
-re-samples the strap and still returned `ff/ffff`. Reset only through `esptool run` or
-`idf.py flash`; when `flash-id` stops returning a manufacturer, ask the user to power-cycle
-the board — that was the only remaining recovery, and no software reset cleared it.
+1.8 V) at reset; the RVC2 drives that line while its pipeline streams. A hand-rolled reset —
+pulling DTR straight through pyserial with the RVC2 live — latched 1.8 V: esptool then
+reported `Flash voltage set by a strapping pin: 1.8V`, `flash-id` read `ff/ffff` with size
+Unknown, and the ROM looped on `flash read err, 1000`. Power-cycling the ESP32 alone did not
+clear it, because the RVC2 drove the pin again at every reset; once the RVC2 stopped driving
+the bus — a host connection had replaced the stale SPI pipeline — the strap re-sampled at
+`3.3V`, `flash-id` read `20/4016` (4 MB), and the same image flashed clean. So: reset only
+through `esptool run` or `idf.py flash`, and when `flash-id` stops returning a manufacturer,
+stop the RVC2's SPI traffic before the next reset — a reset alone reproduces the fault.
+Prefer flashing and resetting the ESP32 while no pipeline is streaming.
 
 ## Host runner
 
@@ -88,6 +90,10 @@ contract with `main/app_main.cpp`; change both sides together.
 
 ## Gotchas
 
+- **Desynced frames.** A `magic` other than `FFD8`, with frame sizes pinned to round
+  boundaries (e.g. 102400), means the ESP32 began reading mid-message — normal when it boots
+  into an already-streaming RVC2. Upload a fresh pipeline, then reset the ESP32: numbering
+  restarts at 1 and the magic returns to `FFD8`.
 - **UART flood.** At 115200 baud, logging every 256-byte chunk stalls the SPI reader and
   drops frames. Keep `on_chunk` at one line per frame start and one per completion.
 - **Stale `sdkconfig`.** `sdkconfig.defaults` applies only when the target is set. If flash
