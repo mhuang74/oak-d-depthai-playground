@@ -63,7 +63,7 @@ output at 115200 baud then shows:
 OAK-D-IoT ESP32 SPI JPEG receiver
 SPI: MOSI=13 MISO=12 SCLK=14 CS=15 HANDSHAKE=2 @16MHz
 Waiting for DepthAI JPEG frames on SPI stream 'spipreview'...
-WIFI: station joining 'oaks-iot'
+WIFI: station joining '<ssid>'
 WIFI: got IP 192.168.1.42
 WIFI: free heap after IP: 214320
 frame store: 2 x 49152 bytes, free heap 109056
@@ -95,13 +95,44 @@ board that fell back is still reachable at `192.168.4.1`.
 
 The ESP32 radio is 2.4 GHz only: a 5 GHz-only network never joins.
 
-Open `http://<board-ip>/` in a browser, or use:
+### Find the board's address
+
+The station IP is DHCP-assigned and printed once per boot:
+
+```
+WIFI: got IP 192.168.1.42
+```
+
+Read it from the UART (115200 baud, `/dev/ttyUSB0`) or look for the board's MAC
+`98:cd:ac:88:57:a4` in the router's client list. If no station IP arrived, the board is
+on its own SoftAP: join `oak-jpeg` (password `oakjpeg123`) and use `192.168.4.1`.
+
+### Open the page
+
+Browse to `http://<board-ip>/` (or `http://192.168.4.1/` on the SoftAP):
+
+- **Single shot** loads the most recent complete frame as a still JPEG.
+- **Live** switches to the MJPEG feed; the image updates continuously.
+- **Stop** clears the view and ends the stream.
+
+The page has no external assets and needs no authentication, so any device on the same
+network can open it. From a shell, the same endpoints:
+
+```sh
+IP=<board-ip>
+curl -sS -o shot.jpg "http://$IP/shot.jpg"        # one JPEG (503 until a frame exists)
+curl -sS "http://$IP/live.mjpg" -o live.mjpg      # MJPEG stream until interrupted
+```
 
 | Endpoint    | Response                                                              |
 | ----------- | --------------------------------------------------------------------- |
 | `/`         | HTML page with snapshot and live-feed buttons                         |
 | `/shot.jpg` | latest frame as one JPEG; `503` until the first frame arrives         |
 | `/live.mjpg`| `multipart/x-mixed-replace` MJPEG feed, latest-frame-wins             |
+
+`/shot.jpg` and `/` answer while a live client is connected: the MJPEG loop runs on its
+own task, not on the HTTP server's task. A paused or slow live client only causes frames to
+be skipped (`frame drop: busy` on the UART), never a stall of the other endpoints.
 
 No authentication: any client on the network can read the frames.
 
