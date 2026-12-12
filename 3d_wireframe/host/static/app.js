@@ -7,6 +7,11 @@
 const STORAGE_PARAMS = "oak3d.params";
 const STORAGE_PRESETS = "oak3d.presets";
 
+const INVALID_SEARCH_RADIUS = 6;
+const INVALID_MARK_HALF = 3;
+const INVALID_COLOR = "#d946ef";
+const INVALID_ALPHA = 0.55;
+
 const DEFAULTS = {
   enabled: true,
   colorMode: "depth",
@@ -15,6 +20,7 @@ const DEFAULTS = {
   lineAlpha: 0.85,
   showPoints: false,
   pointSize: 1.5,
+  showInvalid: true,
   background: "#0b0d10",
   minDepth: 300,
   maxDepth: 5000,
@@ -54,7 +60,7 @@ const NUMERIC = {
   confidence: [0, 255, 1],
 };
 
-const BOOLS = ["enabled", "showPoints", "autoRotate", "previews", "speckle"];
+const BOOLS = ["enabled", "showPoints", "autoRotate", "previews", "speckle", "showInvalid"];
 const GEOMETRY_KEYS = new Set([
   "gridCols",
   "minDepth",
@@ -166,6 +172,7 @@ const els = {
   hudVertices: document.getElementById("hud-vertices"),
   hudLinks: document.getElementById("hud-links"),
   hudCoverage: document.getElementById("hud-coverage"),
+  hudInvalid: document.getElementById("hud-invalid"),
   hudDropped: document.getElementById("hud-dropped"),
   previews: document.getElementById("previews"),
   colorPreview: document.getElementById("color-preview"),
@@ -353,7 +360,9 @@ function rebuildGeometry() {
     valid: new Uint8Array(0),
     colors: new Uint8Array(0),
     zmm: new Float32Array(0),
-    links: { a: new Int32Array(0), b: new Int32Array(0), z: new Float32Array(0), r: new Uint8Array(0), g: new Uint8Array(0), b2: new Uint8Array(0) },
+    invalidVerts: new Float32Array(0),
+    invalidCount: 0,
+    links: { a: new Int32Array(0), b: new Int32Array(0), z: new Float32Array(0) },
     mean: [0, 0, 2],
     medianZ: 2,
   };
@@ -426,6 +435,38 @@ function rebuildGeometry() {
     }
   }
 
+  const provisionalZ = (i, j) => {
+    for (let r = 1; r <= INVALID_SEARCH_RADIUS; r += 1) {
+      const y0 = Math.max(0, j - r);
+      const y1 = Math.min(rows - 1, j + r);
+      const x0 = Math.max(0, i - r);
+      const x1 = Math.min(cols - 1, i + r);
+      for (let yy = y0; yy <= y1; yy += 1) {
+        for (let xx = x0; xx <= x1; xx += 1) {
+          if (Math.abs(yy - j) !== r && Math.abs(xx - i) !== r) continue;
+          if (valid[yy * cols + xx]) return zmm[yy * cols + xx];
+        }
+      }
+    }
+    return 0;
+  };
+
+  const invalidVerts = new Float32Array(count * 3);
+  let invalidCount = 0;
+  for (let j = 0; j < rows; j += 1) {
+    const rowV = rowIdx[j] * 4;
+    for (let i = 0; i < cols; i += 1) {
+      if (valid[j * cols + i]) continue;
+      const pz = provisionalZ(i, j);
+      if (pz <= 0) continue;
+      const colX = colIdx[i];
+      invalidVerts[invalidCount * 3] = ((colX * 4 - cx) * pz) / fx / 1000;
+      invalidVerts[invalidCount * 3 + 1] = ((rowV - cy) * pz) / fy / 1000;
+      invalidVerts[invalidCount * 3 + 2] = pz / 1000;
+      invalidCount += 1;
+    }
+  }
+
   const la = [];
   const lb = [];
   const lz = [];
@@ -490,6 +531,8 @@ function rebuildGeometry() {
     valid,
     colors,
     zmm,
+    invalidVerts,
+    invalidCount,
     links: {
       a: Int32Array.from(la),
       b: Int32Array.from(lb),
@@ -613,6 +656,32 @@ function draw() {
     sy2[idx] = halfH - (f * y) / z;
     zc[idx] = z;
     visible[idx] = 1;
+  }
+
+  if (params.showInvalid && geo.invalidCount) {
+    const half = INVALID_MARK_HALF;
+    ctx.globalAlpha = INVALID_ALPHA;
+    ctx.strokeStyle = INVALID_COLOR;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    let marks = 0;
+    for (let k = 0; k < geo.invalidCount; k += 1) {
+      const px = geo.invalidVerts[k * 3] - eye[0];
+      const py = geo.invalidVerts[k * 3 + 1] - eye[1];
+      const pz = geo.invalidVerts[k * 3 + 2] - eye[2];
+      const z = px * forward[0] + py * forward[1] + pz * forward[2];
+      if (z <= 0.05) continue;
+      const x = px * right[0] + py * right[1] + pz * right[2];
+      const y = px * up[0] + py * up[1] + pz * up[2];
+      const mx = halfW + (f * x) / z;
+      const my = halfH - (f * y) / z;
+      ctx.moveTo(mx - half, my - half);
+      ctx.lineTo(mx + half, my + half);
+      ctx.moveTo(mx + half, my - half);
+      ctx.lineTo(mx - half, my + half);
+      marks += 1;
+    }
+    if (marks) ctx.stroke();
   }
 
   const zmin = Math.min(params.minDepth, params.maxDepth) / 1000;
@@ -1202,6 +1271,7 @@ function updateHud(now) {
     els.hudLinks.textContent = String(geo.links.a.length);
     const coverage = geo.validCount / (geo.cols * geo.rows);
     els.hudCoverage.textContent = (coverage * 100).toFixed(1) + "%";
+    els.hudInvalid.textContent = String(geo.invalidCount);
   }
   const packet = state.packet;
   els.hudDropped.textContent = packet ? String(packet.header.dropped) : "0";

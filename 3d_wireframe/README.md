@@ -87,6 +87,7 @@ Python 3.12, which the wheel supports.
 | Line alpha | `0.85` | 0.1–1, step 0.05 |
 | Show points | `false` | on/off |
 | Point size | `1.5` | 1–4, step 0.5 |
+| Show invalid | `true` | on/off; magenta × per invalid cell, placed at its nearest valid neighbour's depth |
 | Background | `#0b0d10` | color input |
 | Min depth | `300` mm | 0–10000, step 10 |
 | Max depth | `5000` mm | 100–15000, step 10 |
