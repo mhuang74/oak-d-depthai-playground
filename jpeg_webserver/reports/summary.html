@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OAK-D-IoT-40 JPEG web server — project report</title>
+<style>
+:root{
+  --bg:#111; --fg:#eee; --muted:#9aa0a6; --line:#333; --card:#181818;
+  --accent:#7cc4ff; --ok:#6cc98e; --warn:#e0b34d; --bad:#e06c6c;
+}
+*{box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:var(--bg);color:var(--fg);line-height:1.55}
+main{max-width:1000px;margin:0 auto;padding:2.5rem 1.25rem 4rem}
+h1{font-size:1.9rem;line-height:1.2;margin:0 0 .4rem}
+h2{font-size:1.25rem;margin:2.75rem 0 .9rem;padding-bottom:.4rem;border-bottom:1px solid var(--line)}
+h3{font-size:1rem;margin:1.6rem 0 .5rem}
+p{margin:.6rem 0}
+a{color:var(--accent)}
+code,kbd{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:#222;padding:.1em .35em;border-radius:4px}
+.sub{color:var(--muted);margin:0}
+.chips{display:flex;flex-wrap:wrap;gap:.5rem;margin:1.4rem 0 0;padding:0;list-style:none}
+.chips li{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.5rem .7rem;font-size:.85rem}
+.chips b{display:block;color:var(--muted);font-weight:500;font-size:.72rem;text-transform:uppercase;letter-spacing:.04em}
+table{width:100%;border-collapse:collapse;margin:.9rem 0;font-size:.92rem}
+th,td{text-align:left;vertical-align:top;padding:.55rem .65rem;border-bottom:1px solid var(--line)}
+th{color:var(--muted);font-weight:600;font-size:.8rem;text-transform:uppercase;letter-spacing:.03em}
+tbody tr:last-child td{border-bottom:none}
+td code{white-space:nowrap}
+figure{margin:1.1rem 0;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem}
+figure img,figure video{display:block;width:100%;height:auto;border:1px solid var(--line);border-radius:4px}
+figcaption{color:var(--muted);font-size:.85rem;margin-top:.6rem}
+figcaption b{color:var(--fg);font-weight:600}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1rem}
+.grid figure{margin:0}
+.callout{background:var(--card);border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:6px;padding:.8rem 1rem;margin:1.1rem 0}
+.callout.bad{border-left-color:var(--bad)}
+.callout.ok{border-left-color:var(--ok)}
+.callout h3{margin-top:0}
+.tag{display:inline-block;font-size:.72rem;padding:.1em .5em;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.tag.ok{color:var(--ok);border-color:#2f5a41}
+.tag.bad{color:var(--bad);border-color:#5a2f2f}
+.md5{font-family:ui-monospace,Menlo,monospace;font-size:.8rem;color:var(--muted)}
+footer{margin-top:3rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--muted);font-size:.85rem}
+dl.notes{display:grid;grid-template-columns:max-content 1fr;gap:.45rem 1rem;margin:.9rem 0}
+dl.notes dt{color:var(--muted)}
+dl.notes dd{margin:0}
+</style>
+</head>
+<body>
+<main>
+
+<h1>OAK-D-IoT-40 → ESP32 JPEG web server</h1>
+<p class="sub">Project report: a physically attached DepthAI RVC2 streams MJPEG over SPI; the ESP32
+serves it over WiFi HTTP. Evidence captured from the flashed image on 2026-12-12.</p>
+
+<ul class="chips">
+  <li><b>Board</b>ESP32-WROOM · <code>98:cd:ac:88:57:a4</code></li>
+  <li><b>Address</b><code>Oaks-IOT</code> · <code>192.168.8.138</code></li>
+  <li><b>Image</b>874 736 B · 43% free of 1.5 MB factory</li>
+  <li><b>Frames</b>MJPEG 640×360 · quality 60 · 15 fps</li>
+  <li><b>Buffer</b>2 × 48 KiB slots (96 KiB total)</li>
+  <li><b>Firmware</b><code>28c6bae</code></li>
+</ul>
+
+<h2>Architecture</h2>
+
+<figure>
+<svg viewBox="0 0 940 300" width="100%" role="img" aria-label="Data path: RVC2 over SPI to spi_rx task, into two-slot frame store, read by httpd task and per-client live tasks, sent to HTTP clients">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9aa0a6"/>
+    </marker>
+  </defs>
+  <g font-family="system-ui,sans-serif" font-size="14" fill="#eee">
+    <rect x="15" y="110" width="150" height="74" rx="8" fill="#181818" stroke="#333"/>
+    <text x="90" y="142" text-anchor="middle">OAK-D-IoT-40</text>
+    <text x="90" y="162" text-anchor="middle" font-size="12" fill="#9aa0a6">RVC2 · spipreview</text>
+
+    <line x1="165" y1="147" x2="235" y2="147" stroke="#9aa0a6" stroke-width="1.5" marker-end="url(#a)"/>
+    <text x="200" y="136" text-anchor="middle" font-size="12" fill="#9aa0a6">SPI 16 MHz</text>
+
+    <rect x="245" y="110" width="140" height="74" rx="8" fill="#181818" stroke="#333"/>
+    <text x="315" y="142" text-anchor="middle">spi_rx task</text>
+    <text x="315" y="162" text-anchor="middle" font-size="12" fill="#9aa0a6">on_chunk → publish</text>
+
+    <line x1="385" y1="147" x2="455" y2="147" stroke="#9aa0a6" stroke-width="1.5" marker-end="url(#a)"/>
+
+    <rect x="465" y="86" width="170" height="122" rx="8" fill="#181818" stroke="#333"/>
+    <text x="550" y="112" text-anchor="middle">frame store</text>
+    <rect x="483" y="126" width="134" height="28" rx="4" fill="#222" stroke="#3a3a3a"/>
+    <text x="550" y="145" text-anchor="middle" font-size="12" fill="#9aa0a6">slot A · 48 KiB</text>
+    <rect x="483" y="162" width="134" height="28" rx="4" fill="#222" stroke="#3a3a3a"/>
+    <text x="550" y="181" text-anchor="middle" font-size="12" fill="#9aa0a6">slot B · 48 KiB</text>
+
+    <line x1="635" y1="120" x2="705" y2="82" stroke="#9aa0a6" stroke-width="1.5" marker-end="url(#a)"/>
+    <line x1="635" y1="175" x2="705" y2="215" stroke="#9aa0a6" stroke-width="1.5" marker-end="url(#a)"/>
+
+    <rect x="715" y="52" width="205" height="60" rx="8" fill="#181818" stroke="#333"/>
+    <text x="817" y="78" text-anchor="middle">httpd task</text>
+    <text x="817" y="96" text-anchor="middle" font-size="12" fill="#9aa0a6">/ · /shot.jpg</text>
+
+    <rect x="715" y="186" width="205" height="60" rx="8" fill="#181818" stroke="#333"/>
+    <text x="817" y="212" text-anchor="middle">live task per client</text>
+    <text x="817" y="230" text-anchor="middle" font-size="12" fill="#9aa0a6">/live.mjpg</text>
+
+    <line x1="817" y1="112" x2="817" y2="176" stroke="#9aa0a6" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="828" y="147" font-size="11" fill="#9aa0a6">async handover</text>
+    <text x="40" y="262" font-size="12" fill="#9aa0a6">latest-frame-wins · readers hold a reference on the latest slot</text>
+    <text x="40" y="282" font-size="12" fill="#9aa0a6">producer fills the slot that is neither latest nor referenced</text>
+  </g>
+</svg>
+</figure>
+
+<table>
+  <thead><tr><th>Area</th><th>Files</th><th>Behaviour</th></tr></thead>
+  <tbody>
+    <tr><td>Frame buffer</td><td><code>main/frame_store.{h,cpp}</code></td><td>Two fixed 48 KiB slots; publish latest complete frame; bounded 96 KiB total</td></tr>
+    <tr><td>WiFi</td><td><code>main/wifi_link.{h,cpp}</code></td><td>Station join from Kconfig; SoftAP fallback after 30 s without IP</td></tr>
+    <tr><td>HTTP</td><td><code>main/http_server.{h,cpp}</code></td><td><code>GET /</code>, <code>GET /shot.jpg</code>, <code>GET /live.mjpg</code> (MJPEG)</td></tr>
+    <tr><td>Wiring</td><td><code>main/app_main.cpp</code></td><td>SPI callback feeds the store; SPI loop moved to its own task; boot order fixed</td></tr>
+    <tr><td>Config</td><td><code>main/Kconfig.projbuild</code>, <code>sdkconfig.defaults</code></td><td>SSID/password/AP settings; 1.5 MB single-app partition</td></tr>
+    <tr><td>Host</td><td><code>host/main.py</code></td><td>Pipeline retuned to 640×360@15 MJPEG, quality 60</td></tr>
+  </tbody>
+</table>
+
+<h3>Frame-store rules</h3>
+<ul>
+  <li>Producer (<code>on_chunk</code>) never blocks on HTTP: it fills the slot that is neither
+      <code>s_latest</code> nor referenced, then publishes under a mutex.</li>
+  <li>A reader (<code>frame_store_wait</code>) takes a reference on <code>s_latest</code>;
+      <code>after_id</code> makes <code>/live.mjpg</code> send only frames newer than the last one sent.</li>
+  <li><code>frame_store_release</code> drops the reference after each send attempt, including the
+      failing one, so a client cannot pin a slot permanently.</li>
+  <li>Both slots held (two slow clients) → the completed frame is dropped. Dropped frames are
+      never served and never truncated. Reasons: <code>bad-magic</code>, <code>oversize</code>,
+      <code>busy</code>, <code>unavailable</code>.</li>
+  <li><code>frame_store_abort()</code> clears a partial frame when <code>chunk_message()</code>
+      fails, so a failed SPI message cannot absorb the next frame's chunks.</li>
+</ul>
+
+<h2>Endpoints</h2>
+<table>
+  <thead><tr><th>Path</th><th>Handler</th><th>Response</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><code>/</code></td><td><code>index_get</code></td>
+      <td>200 <code>text/html</code></td>
+      <td>Inline page: <code>#view</code> image plus <em>Single shot</em> / <em>Live</em> / <em>Stop</em> buttons</td>
+    </tr>
+    <tr>
+      <td><code>/shot.jpg</code></td><td><code>shot_get</code></td>
+      <td>200 <code>image/jpeg</code>, else 503 <code>text/plain</code> "no frame yet"</td>
+      <td>Waits up to 2 s for any published frame; <code>Cache-Control: no-store</code>; releases after send</td>
+    </tr>
+    <tr>
+      <td><code>/live.mjpg</code></td><td><code>live_get</code></td>
+      <td>200 <code>multipart/x-mixed-replace;boundary=frame</code></td>
+      <td>Per-client task via <code>httpd_req_async_handler_begin()</code>; parts carry
+          <code>Content-Length</code>; disconnect detected with <code>recv(MSG_PEEK | MSG_DONTWAIT)</code></td>
+    </tr>
+  </tbody>
+</table>
+<p>Server config: <code>max_open_sockets = 7</code>, <code>lru_purge_enable = true</code>,
+<code>send_wait_timeout = 5</code> s. Free heap after the web server starts: 105 580 B.</p>
+
+<h2>The served page</h2>
+
+<figure>
+  <img src="assets/page-initial.jpg" alt="Device page at 192.168.8.138 showing a 640x360 camera image and three buttons">
+  <figcaption><b>Fig. 1 — <code>GET /</code> on the live board.</b> 640×360 frame already in the
+  <code>#view</code> image, with <em>Single shot</em>, <em>Live</em> and <em>Stop</em> controls.
+  The page is served from <code>kIndexHtml</code> in <code>main/http_server.cpp</code>.</figcaption>
+</figure>
+
+<h2>Camera evidence</h2>
+<div class="grid">
+  <figure>
+    <img src="assets/shot-first-image.jpg" alt="First frame served after boot, 6172 bytes">
+    <figcaption><b>Fig. 2 — first frame after a fresh pipeline.</b> <code>/shot.jpg</code> returned
+    6 172 B starting <code>FFD8</code>: frame numbering had restarted at 1, so this is a live
+    capture and not a stale pipeline. Scene is dark; the frame is small because the encoder had
+    little detail to spend bytes on.</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/shot-post-fix.jpg" alt="Frame fetched while a live client was held, 7688 bytes">
+    <figcaption><b>Fig. 3 — <code>/shot.jpg</code> while a Live client is held.</b> 7 688 B,
+    640×360, served in 49 ms. Under the pre-fix firmware this request hung for 60 s.</figcaption>
+  </figure>
+  <figure>
+    <img src="assets/shot-after-busy-recovery.jpg" alt="Frame fetched after two slow live clients forced a busy drop, 19191 bytes">
+    <figcaption><b>Fig. 4 — recovery after a <code>busy</code> drop.</b> Two slow live clients pinned
+    both slots, the UART logged <code>frame drop: busy</code>; <code>/shot.jpg</code> still returned
+    200 with this 19 191 B frame once a slot was released.</figcaption>
+  </figure>
+</div>
+
+<h2>Streaming evidence</h2>
+
+<figure>
+  <video controls loop muted playsinline poster="assets/live-poster.jpg">
+    <source src="assets/live-capture.mp4" type="video/mp4">
+    Your browser cannot play the embedded clip; open <a href="assets/live-capture.mp4">live-capture.mp4</a>.
+  </video>
+  <figcaption><b>Fig. 5 — <code>/live.mjpg</code> captured off the wire.</b> 283 592 B of raw
+  multipart response, 46 parts, re-encoded to H.264 (640×360, 1.84 s, 46 frames) because browsers
+  do not play raw MJPEG in <code>&lt;video&gt;</code>. Poster is the clip's first frame.</figcaption>
+</figure>
+
+<p>The live stream is a sequence, not a still: three screenshots 1.5 s apart while the
+<code>&lt;img&gt;</code> pointed at <code>/live.mjpg</code>.</p>
+
+<div class="grid">
+  <figure>
+    <img src="assets/live-t0.jpg" alt="Browser showing live MJPEG at t0">
+    <figcaption><b>t0</b><br><span class="md5">061954214db6eb8bef0b1e1fb2936761</span></figcaption>
+  </figure>
+  <figure>
+    <img src="assets/live-t1.jpg" alt="Browser showing live MJPEG at t1, 1.5 s later">
+    <figcaption><b>t1</b><br><span class="md5">978ff30b952c290667246ef1b3d747db</span></figcaption>
+  </figure>
+  <figure>
+    <img src="assets/live-t2.jpg" alt="Browser showing live MJPEG at t2, 3 s after t0">
+    <figcaption><b>t2</b><br><span class="md5">486e01f59faa194e988e175114191256</span></figcaption>
+  </figure>
+</div>
+<p>Three distinct MD5 digests prove the page was repainting with new frames rather than holding a
+single shot. The scene is deliberately dark — only a pale surface and a post — but frame-to-frame
+exposure changes are visible.</p>
+
+<h2>Single shot under a held live stream</h2>
+
+<figure>
+  <img src="assets/single-shot-loaded.jpg" alt="Device page after pressing Single shot while Live was held">
+  <figcaption><b>Fig. 6 — acceptance proof for the async fix.</b> A Live client was held open; pressing
+  <em>Single shot</em> rewrote <code>#view.src</code> to <code>/shot.jpg?t=…</code>, which completed in
+  61 ms with a 640×360 image (<code>complete=true</code>). Requests <code>/</code> and
+  <code>/shot.jpg</code> measured 27 ms and 49 ms in the same window. Screenshots of the intermediate
+  probe and the final state:
+  <a href="assets/single-shot-probe.jpg">probe</a>,
+  <a href="assets/single-shot-final.jpg">final</a>.</figcaption>
+</figure>
+
+<h2>Bug found and fixed during verification</h2>
+
+<div class="callout bad">
+  <h3><span class="tag bad">before</span> Held Live client wedged the whole server</h3>
+  <p>On the first working build, a browser holding <code>/live.mjpg</code> starved everything else:
+      <code>/</code>, <code>/shot.jpg</code> and <code>/shot.jpg?t=…</code> all timed out for 60 s.</p>
+  <p><b>Cause.</b> <code>live_get()</code> looped forever inside the only <code>httpd</code> task
+      (<code>components/esp_http_server/src/httpd_main.c</code>, <code>httpd_process_session</code>).
+      <code>esp_http_server</code> in IDF 6 is a single <code>select()</code> loop, so no other
+      session was ever processed.</p>
+</div>
+
+<div class="callout ok">
+  <h3><span class="tag ok">after</span> Live loop moved off the httpd task</h3>
+  <p>The handler now takes an async request with <code>httpd_req_async_handler_begin()</code>, spawns
+      <code>live_stream_task</code>, and returns immediately. The per-client task waits on the frame
+      store, writes multipart parts, and completes the async request when the socket closes.</p>
+  <p>Post-fix, with Live held: <code>/</code> 27 ms, <code>/shot.jpg</code> 49 ms,
+      <code>/shot.jpg?t=1</code> 61 ms.</p>
+</div>
+
+<h2>Verified on the flashed image (2026-12-12)</h2>
+<table>
+  <thead><tr><th>Check</th><th>Result</th></tr></thead>
+  <tbody>
+    <tr><td>Boot on <code>Oaks-IOT</code></td><td><code>got IP 192.168.8.138</code>; <code>frame store: 2 x 49152 bytes</code>; <code>HTTP: server on port 80</code>; <code>Free heap after web server: 105580</code></td></tr>
+    <tr><td>Frames</td><td><code>frame 1: … magic=FFD8</code>, numbering restarts at 1, sizes vary, no drops on a normal scene</td></tr>
+    <tr><td><code>/shot.jpg</code></td><td>200, <code>image/jpeg</code>, <code>FFD8</code>, valid 640×360 JPEG</td></tr>
+    <tr><td><code>/</code></td><td>200, page with <em>Single shot</em> / <em>Live</em> / <em>Stop</em></td></tr>
+    <tr><td><code>/live.mjpg</code></td><td>multipart stream, 46 parts in 3 s</td></tr>
+    <tr><td>Live held → <code>/</code>, <code>/shot.jpg</code>, <code>/shot.jpg?t=1</code></td><td>200 in 27 / 49 / 61 ms (old build: all hung)</td></tr>
+    <tr><td>Live held → <em>Single shot</em></td><td><code>&lt;img&gt;</code> loads <code>/shot.jpg?t=…</code>, 640×360, <code>complete=true</code></td></tr>
+    <tr><td>Live screenshots 1.5 s apart</td><td>differ (three distinct MD5s, see above)</td></tr>
+    <tr><td>Busy drop</td><td>two slow live clients → UART <code>frame drop: busy</code>; <code>/shot.jpg</code> recovers 200</td></tr>
+    <tr><td>No reboot</td><td>frame numbering continued (788 → 951), no banner / <code>rst:</code></td></tr>
+    <tr><td>SoftAP-only, 30 s fallback, fallback persistence</td><td>observed over UART</td></tr>
+  </tbody>
+</table>
+<p>Not recorded: per-part <code>FFD8…FFD9</code> scan of the live stream, and the explicit
+<code>HTTP: live client disconnected</code> line. The slot release is proven instead by the fast
+<code>/shot.jpg</code> that followed.</p>
+
+<h2>Hardware and operational notes</h2>
+<dl class="notes">
+  <dt>Pin map</dt><dd>MOSI 13, MISO 12, SCLK 14, CS 15, handshake 2 — upstream wiring, fixed.</dd>
+  <dt>MTDI strap</dt><dd>GPIO 12 is both SPI MISO and the ESP32's MTDI strapping pin, which selects
+    VDD_SDIO at reset. The RVC2 drives that line while its pipeline streams: a hand-rolled DTR reset
+    under a live pipeline latched 1.8 V and the ROM looped on <code>flash read err, 1000</code>.
+    Reset only through <code>esptool run</code> or <code>idf.py flash</code>, ideally with the bus idle.</dd>
+  <dt>Radio</dt><dd>The ESP32 radio is 2.4 GHz only; <code>Oaks-IOT</code> must be a 2.4 GHz SSID.</dd>
+  <dt>Host toolchain</dt><dd>DepthAI 2.30.0 has no wheel for the ESP-IDF venv's Python 3.14. The host
+    runner uses <code>/usr/bin/python3</code> (3.12) or the <code>python:3.12-slim</code> container.</dd>
+  <dt>Desync rule</dt><dd>A <code>magic</code> other than <code>FFD8</code>, with sizes pinned to round
+    boundaries, means the ESP32 began reading mid-message. Upload a fresh pipeline, then reset the
+    ESP32: numbering restarts at 1 and the magic returns to <code>FFD8</code>.</dd>
+  <dt>Credentials</dt><dd>Station SSID/password live only in the gitignored <code>sdkconfig</code>
+    (<code>idf.py menuconfig</code> → <em>JPEG webserver</em>); they are not in git.</dd>
+  <dt>Budget</dt><dd>Changing resolution or quality requires re-checking the 48 KiB slot budget
+    (<code>oversize</code> drops are logged); changing slot size is firmware-only.</dd>
+</dl>
+
+<h2>Reproducing this evidence</h2>
+<p>Flash <code>build/jpeg_webserver.bin</code> (874 736 B) with
+<code>idf.py -p /dev/ttyUSB0 flash</code>, run the host pipeline in the
+<code>python:3.12-slim</code> container until the log shows <code>Connected:</code>, then open
+<code>http://192.168.8.138/</code>. UART must be read with DTR and RTS deasserted before
+<code>open()</code>; <code>Timeout: no response from remote device...</code> before a host connects
+is the idle handshake line and is normal.</p>
+
+<footer>
+  <p>Report generated 2026-12-12 from the flashed board. Firmware <code>28c6bae</code>
+  ("Serve OAK-D-IoT JPEG frames over WiFi HTTP"); documentation <code>e6dc325</code>,
+  <code>2186d99</code>. Source of truth for all behaviour claims:
+  <a href="implementation-summary.md">implementation-summary.md</a>;
+  operator handover: <a href="handover.md">handover.md</a>.</p>
+  <p>Assets: 8 browser screenshots (transcoded from WebP), 3 camera JPEGs copied verbatim,
+  1 clip re-encoded from the raw MJPEG capture, plus its first frame as poster.</p>
+</footer>
+
+</main>
+</body>
+</html>
