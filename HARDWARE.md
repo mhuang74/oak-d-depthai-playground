@@ -28,5 +28,7 @@ Rules:
 
 ## RVC2 bootloader
 
-Bootloader 0.0.15 warns as old; the pipeline runs. Flash NOR or the Myriad X bootloader only when
-the user asks explicitly.
+Bootloader **0.0.29** (embedded in depthai 2.34.0.0). 0.0.15 was flashed to 0.0.29 on
+2026-12-13 with explicit user approval; the full posture graph still panics
+(`RTEMS_FATAL_SOURCE_ASSERT` + `INVALID_HEAP_FREE`), so the bootloader was not the cause.
+Flash NOR or the Myriad X bootloader only when the user asks explicitly.
