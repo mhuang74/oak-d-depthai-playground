@@ -14,6 +14,10 @@ Docs: [CONTEXT.md](CONTEXT.md) (vocabulary),
 [HARDWARE.md](HARDWARE.md) (hazards and recovery),
 [ARCHITECTURE.md](ARCHITECTURE.md) (DepthAI split).
 
+Upstream docs: [docs.luxonis.com/llms.txt](https://docs.luxonis.com/llms.txt) — the Luxonis
+documentation index; consult it for additional OAK-D-IoT / DepthAI API reference and
+example apps not covered by the files above.
+
 ## Rules
 
 - One process owns `/dev/ttyUSB0`; check `lsof /dev/ttyUSB0` before flashing.
