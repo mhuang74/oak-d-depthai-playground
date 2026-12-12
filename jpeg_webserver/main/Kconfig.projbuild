@@ -1,0 +1,26 @@
+menu "JPEG webserver"
+
+config JPEG_WIFI_SSID
+    string "Station SSID (empty: SoftAP only)"
+    default ""
+    help
+      SSID of the WiFi network the ESP32 joins. Empty starts the SoftAP
+      immediately. If set and no IP arrives within 30 s, the SoftAP is
+      started too.
+
+config JPEG_WIFI_PASSWORD
+    string "Station password"
+    default ""
+
+config JPEG_AP_SSID
+    string "SoftAP SSID"
+    default "oak-jpeg"
+
+config JPEG_AP_PASSWORD
+    string "SoftAP password (empty: open)"
+    default "oakjpeg123"
+    help
+      WPA2 password for the SoftAP. Minimum 8 characters; empty makes the
+      AP open.
+
+endmenu

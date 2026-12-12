@@ -26,7 +26,7 @@ host-uploaded at runtime; no `.dap` NOR-flash application is involved.
 
 ```mermaid
 flowchart LR
-  cam["ColorCamera<br/>1080P BGR"] --> enc["VideoEncoder<br/>MJPEG 1920x1080@30"]
+  cam["ColorCamera<br/>640x360@15 BGR"] --> enc["VideoEncoder<br/>MJPEG q60"]
   enc --> spi["SPIOut<br/>stream 'spipreview'<br/>bus 0"]
   spi -- "SPI2 MOSI/MISO/SCLK/CS<br/>handshake GPIO2" --> esp["ESP32<br/>chunk_message('spipreview')"]
   host["host/main.py over USB"] -.uploads pipeline.-> cam
@@ -46,6 +46,10 @@ idf.py build
 `CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y` in `sdkconfig`. If a stale `sdkconfig` predates
 the defaults file, delete it and rerun `idf.py set-target esp32`.
 
+The `factory` partition is the 1.5 MB single-app variant
+(`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y`): the WiFi and HTTP stack grows the image
+well past the 1 MB default on a 4 MB flash.
+
 ## Flash
 
 ```sh
@@ -59,9 +63,47 @@ output at 115200 baud then shows:
 OAK-D-IoT ESP32 SPI JPEG receiver
 SPI: MOSI=13 MISO=12 SCLK=14 CS=15 HANDSHAKE=2 @16MHz
 Waiting for DepthAI JPEG frames on SPI stream 'spipreview'...
+WIFI: station joining 'oaks-iot'
+WIFI: got IP 192.168.1.42
+WIFI: free heap after IP: 214320
+frame store: 2 x 49152 bytes, free heap 109056
+HTTP: server on port 80
+Free heap after web server: 100328 bytes
+frame 1: 22184 bytes, magic=FFD8
+frame 1: complete (22184 bytes)
 ```
 
-`Timeout: no response from remote device...` before the host starts is expected.
+`Timeout: no response from remote device...` before the host starts is expected. So are
+`frame drop: unavailable` lines before `HTTP: server on port 80`: the SPI task starts
+first and its frames are dropped until the two frame slots are allocated after WiFi.
+
+## WiFi and web endpoints
+
+The firmware joins a WiFi network as a station, with its own SoftAP as a fallback. Both
+are configured in `idf.py menuconfig` → **JPEG webserver**:
+
+| Option            | Meaning                                                    |
+| ----------------- | ---------------------------------------------------------- |
+| `JPEG_WIFI_SSID`  | network to join; empty means "SoftAP only"                  |
+| `JPEG_WIFI_PASSWORD` | password for that network                                |
+| `JPEG_AP_SSID`    | SoftAP name, default `oak-jpeg`                             |
+| `JPEG_AP_PASSWORD`| SoftAP password, default `oakjpeg123`; empty makes it open  |
+
+With a non-empty `JPEG_WIFI_SSID` the ESP32 joins that network and starts the SoftAP only
+if it has no IP after 30 s. The SoftAP stays up after a later station connection, so a
+board that fell back is still reachable at `192.168.4.1`.
+
+The ESP32 radio is 2.4 GHz only: a 5 GHz-only network never joins.
+
+Open `http://<board-ip>/` in a browser, or use:
+
+| Endpoint    | Response                                                              |
+| ----------- | --------------------------------------------------------------------- |
+| `/`         | HTML page with snapshot and live-feed buttons                         |
+| `/shot.jpg` | latest frame as one JPEG; `503` until the first frame arrives         |
+| `/live.mjpg`| `multipart/x-mixed-replace` MJPEG feed, latest-frame-wins             |
+
+No authentication: any client on the network can read the frames.
 
 ## Run the host pipeline
 
@@ -119,8 +161,15 @@ works.
   (`luxonis/depthai-spi-api` `5b179bd`), ported to IDF 6.
 - `main/app_main.cpp` — chunked message loop on stream `spipreview`; logs one
   start/complete line per frame instead of one per 256-byte packet, so the
-  115200-baud UART does not stall the SPI reader.
-- `host/main.py` — ColorCamera → VideoEncoder(MJPEG) → SPIOut pipeline.
+  115200-baud UART does not stall the SPI reader, and feeds each chunk to the
+  frame store.
+- `main/frame_store.*` — two fixed 48 KiB slots, one being filled from SPI and
+  one held by an HTTP client; a frame that cannot get a slot is dropped whole.
+- `main/wifi_link.*` — station join, 30 s SoftAP fallback, and the ready wait.
+- `main/http_server.*` — `/`, `/shot.jpg`, `/live.mjpg`.
+- `main/Kconfig.projbuild` — the `JPEG webserver` menuconfig options.
+- `host/main.py` — ColorCamera(640x360@15) → VideoEncoder(MJPEG q60) → SPIOut
+  pipeline.
 - `tools/99-oak.rules` — udev rule for the native fallback.
 
 ## Notes

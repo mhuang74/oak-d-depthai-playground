@@ -6,6 +6,9 @@ import time
 import depthai as dai
 
 STREAM = "spipreview"
+VIDEO_SIZE = (640, 360)
+FPS = 15
+QUALITY = 60
 
 
 def build_pipeline():
@@ -15,11 +18,12 @@ def build_pipeline():
     cam.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
     cam.setInterleaved(False)
     cam.setColorOrder(dai.ColorCameraProperties.ColorOrder.BGR)
+    cam.setVideoSize(*VIDEO_SIZE)
+    cam.setFps(FPS)
 
     encoder = pipeline.create(dai.node.VideoEncoder)
-    encoder.setDefaultProfilePreset(
-        1920, 1080, 30, dai.VideoEncoderProperties.Profile.MJPEG
-    )
+    encoder.setDefaultProfilePreset(FPS, dai.VideoEncoderProperties.Profile.MJPEG)
+    encoder.setQuality(QUALITY)
 
     spi_out = pipeline.create(dai.node.SPIOut)
     spi_out.setStreamName(STREAM)
@@ -35,7 +39,8 @@ def build_pipeline():
 def main():
     pipeline = build_pipeline()
     print(
-        f"Uploading ColorCamera -> VideoEncoder(MJPEG) -> SPIOut('{STREAM}')",
+        f"Uploading ColorCamera {VIDEO_SIZE[0]}x{VIDEO_SIZE[1]}@{FPS} -> "
+        f"VideoEncoder(MJPEG q{QUALITY}) -> SPIOut('{STREAM}')",
         flush=True,
     )
     with dai.Device(pipeline) as device:

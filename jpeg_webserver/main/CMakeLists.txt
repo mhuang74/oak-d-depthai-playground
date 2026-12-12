@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "app_main.cpp"
+    SRCS "app_main.cpp" "frame_store.cpp" "wifi_link.cpp" "http_server.cpp"
     INCLUDE_DIRS "."
-    REQUIRES depthai-spi-api
+    REQUIRES depthai-spi-api esp_wifi esp_http_server nvs_flash esp_event esp_netif esp_system heap
 )
 
 # spi_api.hpp includes nlohmann/json, and the upstream printf format strings
