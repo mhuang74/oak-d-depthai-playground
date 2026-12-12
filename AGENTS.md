@@ -1,10 +1,14 @@
 # AGENTS.md
 
-ESP32 firmware here receives MJPEG frames from a physically attached OAK-D-IoT-40 over
-SPI; `host/main.py` uploads the producing pipeline over USB. The board is real hardware on
-this machine — every claim that frames arrive must come from a captured UART log.
+This repo holds ESP-IDF projects for one physical board: an ESP32-WROOM wired over SPI to
+a physically attached OAK-D-IoT-40. Unless a path is prefixed with a project directory,
+paths and commands below are relative to `jpeg_webserver/`, the reference project: its
+firmware receives MJPEG frames and its `host/main.py` uploads the producing pipeline over
+USB. `hello_world/` is a second ESP-IDF project on the same board and follows the same
+device, toolchain, and build/flash steps. The board is real hardware on this machine —
+every claim that frames arrive must come from a captured UART log.
 
-Vocabulary: `CONTEXT.md`. Human-facing usage: `README.md`.
+Vocabulary: `CONTEXT.md`. Human-facing usage: `jpeg_webserver/README.md`.
 
 ## Device
 

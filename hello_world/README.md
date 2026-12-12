@@ -1,21 +1,58 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-H21 | ESP32-H4 | ESP32-P4 | ESP32-S2 | ESP32-S3 | ESP32-S31 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | --------- | -------- | -------- | -------- | -------- | --------- | ----- |
-
 # Hello World Example
 
-Starts a FreeRTOS task to print "Hello World".
+Starts a FreeRTOS task to print "Hello World". This project targets the single `esp32` board
+described in the repo-root `AGENTS.md`: an ESP32-WROOM (4 MB flash, DIO, 40 MHz) behind the
+CP2102N on `/dev/ttyUSB0`.
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
+## Building and flashing
 
-## How to use example
+Run every command from `hello_world/`. One process owns the UART at a time, so check
+`lsof /dev/ttyUSB0` first.
 
-Follow detailed instructions provided specifically for this example.
+ESP-IDF 6.1.1 comes from the repo-root `set_env.sh`. That script needs an unset-`u` shell:
 
-Select the instructions depending on Espressif chip installed on your development board:
+```sh
+set +u
+source ../set_env.sh
 
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
+idf.py set-target esp32        # applies sdkconfig.defaults: 4 MB, DIO, 40 MHz
+idf.py build                   # ends with "Project build complete"
+idf.py -p /dev/ttyUSB0 flash   # ends with "Hash of data verified" and
+                               # "Hard resetting via RTS pin"
+```
 
+`sdkconfig` and `build/` are gitignored. `sdkconfig.defaults` applies only when the target is
+set; if the flash size or mode is wrong, delete `sdkconfig` and rerun
+`idf.py set-target esp32` rather than hand-editing it.
+
+`hello_world` needs no host-side pipeline and does not touch the OAK-D-IoT-40: it prints
+`Hello world!` and the chip information, then restarts every 10 seconds.
+
+## Reading the UART without disturbing the chip
+
+DTR and RTS drive the auto-reset circuit. With pyserial, set `dtr = False` and `rts = False`
+**before** `open()`; asserting DTR holds the ESP32 in reset and looks like a dead board. To
+watch the boot banner, reset deliberately instead:
+
+```sh
+python -m esptool --chip esp32 -p /dev/ttyUSB0 run
+```
+
+then read for ~15 s. Expected capture:
+
+```
+Hello world!
+This is esp32 chip with 2 CPU core(s), ...
+Minimum free heap size: ... bytes
+Restarting in 10 seconds...
+```
+
+GPIO 12 is MISO *and* the ESP32's MTDI strapping pin, which selects VDD_SDIO (3.3 V vs
+1.8 V) at reset. A hand-rolled reset — pulling DTR through pyserial while the OAK-D-IoT-40
+is driving that line — can latch 1.8 V, after which esptool reports "Flash voltage set by a
+strapping pin: 1.8V" and the ROM loops on flash read errors. Reset only through
+`esptool run` or `idf.py flash`, and prefer doing it while no SPI pipeline is streaming.
+`AGENTS.md` records the full failure and recovery.
 
 ## Example folder contents
 
@@ -31,6 +68,7 @@ Below is short explanation of remaining files in the project folder.
 ├── main
 │   ├── CMakeLists.txt
 │   └── hello_world_main.c
+├── sdkconfig.defaults         Board flash settings applied by set-target
 └── README.md                  This is the file you are currently reading
 ```
 
@@ -40,7 +78,7 @@ For more information on structure and contents of ESP-IDF projects, please refer
 
 * Program upload failure
 
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
+    * Hardware connection is not correct: check `lsof /dev/ttyUSB0` for a stale owner, then read the UART as described above. `idf.py monitor` toggles DTR/RTS and resets the chip on connect, so pass `--no-reset` while the OAK-D-IoT-40 may be driving GPIO 12.
     * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
 
 ## Technical support and feedback

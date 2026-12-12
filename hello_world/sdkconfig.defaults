@@ -1,0 +1,4 @@
+# Board flash settings; see the repo-root AGENTS.md. Applied by `idf.py set-target esp32`.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_40M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
