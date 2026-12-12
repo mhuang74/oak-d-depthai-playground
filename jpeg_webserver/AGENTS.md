@@ -32,7 +32,7 @@ Vocabulary: `CONTEXT.md`. Human-facing usage: `README.md`.
 1. **Build.** `idf.py set-target esp32` (applies `sdkconfig.defaults` — 4 MB, DIO, 40 MHz —
    and creates the gitignored `sdkconfig`/`build/`), then `idf.py build`, which ends with
    `Project build complete`; the app image stays well under the 1 MB partition
-   (`build/example_app_oak_d_esp32.bin`, ~0x2d930).
+   (`build/jpeg_webserver.bin`, ~0x2d930).
 2. **Flash.** `idf.py -p /dev/ttyUSB0 flash` ends with `Hash of data verified` and
    `Hard resetting via RTS pin`.
 3. **Prove.** Start the host runner below until `/tmp/oak-host.log` shows `Connected:`;
@@ -60,6 +60,16 @@ frame 1: complete (33308 bytes)
 
 `Timeout: no response from remote device...` before any host connects is normal: the
 handshake line is idle.
+
+GPIO 12 is MISO *and* the ESP32's MTDI strapping pin, which selects VDD_SDIO (3.3 V vs
+1.8 V) at reset, and the RVC2 drives that line while a pipeline streams. On 2026-12-12 a
+hand-rolled reset — pulling DTR straight through pyserial with the RVC2 live — left the
+board booting `flash read err, 1000` in an `RTCWDT` loop, with `esptool flash-id` reading
+`ff/ffff`. The same image had verified and booted minutes earlier, so read that as a
+reset/strap state, not a damaged flash. Cause is unconfirmed: esptool's own default-reset
+re-samples the strap and still returned `ff/ffff`. Reset only through `esptool run` or
+`idf.py flash`; when `flash-id` stops returning a manufacturer, ask the user to power-cycle
+the board — that was the only remaining recovery, and no software reset cleared it.
 
 ## Host runner
 
