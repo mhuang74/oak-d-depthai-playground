@@ -1,0 +1,49 @@
+# ADR 0001: Host-side 3D wireframe UI
+
+Status: accepted
+
+## Context
+
+The OAK-D-IoT-40 is wired to an ESP32 over SPI. The ESP32 firmware receives MJPEG frames
+from a host-uploaded pipeline and serves them over WiFi. That SPI link is one-way: the
+firmware only reads frames from the RVC2 and has no control channel back to the camera or
+the pipeline. The ESP32 also has no access to the stereo depth map — only the encoded color
+preview crosses the SPI wires.
+
+The 3D wireframe needs the aligned stereo depth map, per-page enable/disable, runtime depth
+configuration, presets, and interactive orbit/zoom. Those are host- and browser-side
+concerns.
+
+## Decision
+
+Run the capture service and the HTTP/WebSocket server on the host, owned over USB, and
+render the wireframe in the browser.
+
+- `host/main.py` opens one `dai.Device`, uploads the stereo + RGB pipeline, and samples the
+  depth map into a 160x90 vertex grid.
+- The host publishes binary wireframe packets over a WebSocket and the color preview over
+  MJPEG from one aiohttp server on `0.0.0.0:8081`.
+- The page renders the wireframe with canvas 2D, owns the render parameters, presets, and
+  PNG/PLY export, and keeps its enable state per tab.
+- Depth configuration (`confidence`, `median`, `speckle`) is sent to the host over the
+  WebSocket; the host applies it as a `StereoDepthConfig` on the device.
+
+An ESP32-served page was rejected: it would require new firmware to accept control
+messages over SPI and to forward a depth map that the current pipeline never sends.
+
+## Consequences
+
+- The page exists only while the host container is running and the USB device is
+  available. Stopping the host stops the pipeline and the page.
+- Tuning depth behavior is a WebSocket message, applied at runtime without re-uploading
+  the pipeline; capture and rendering parameters stay in the browser.
+- The ESP32/SPI firmware is unchanged; `jpeg_webserver/` and `hello_world/` are not part
+  of this deployment.
+- The service is published on `0.0.0.0:8081` for Tailscale access. It has no
+  authentication; Tailscale is the trust boundary, and the port must not be exposed on a
+  public interface.
+- Browser WebSocket handshakes with a foreign `Origin` are rejected with 403, so a page on
+  another origin cannot open the device's packet stream. This is not authentication
+  against non-browser tailnet clients.
+- Because depth and RGB are paired latest-wins rather than synchronized, a fast-moving
+  scene can show one frame of color offset in RGB color mode. Accepted for a wireframe.

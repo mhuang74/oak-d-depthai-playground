@@ -88,3 +88,45 @@ _Avoid_: AP, hotspot
 The ESP32's own WiFi network, started when a configured station network has supplied no IP
 for 30 seconds; it stays up after a later station connection.
 _Avoid_: AP fallback, fallback mode
+
+## 3D wireframe
+
+**Depth map**:
+The 640x360 stereo depth frame aligned to `CAM_A`, in millimetres, where 0 marks an
+invalid pixel. The wireframe samples it on a 4-pixel stride.
+_Avoid_: disparity, range image, depth stream
+
+**Capture**:
+One latest-depth and latest-RGB pairing taken from the device queues; it is not
+synchronized per frame, so color can lag depth by one frame.
+_Avoid_: snapshot, grab, sample
+
+**Vertex grid**:
+The 160x90 lattice of sampled depth cells that the host publishes; the page subsamples it
+to its own grid columns and rows.
+_Avoid_: mesh grid, point lattice, heightmap
+
+**Wireframe**:
+Valid vertices from the vertex grid joined by right/down links that survive the
+discontinuity and maximum-link-length filters.
+_Avoid_: mesh, point cloud, surface
+
+**Wireframe packet**:
+One binary WebSocket message: magic `W3D1`, a padded JSON header, the 160x90 uint16 depth
+grid, and the 160x90 RGB grid.
+_Avoid_: frame, payload, message
+
+**Color preview**:
+The host's MJPEG color preview of the RGB camera, served on `/preview.mjpg` and
+independent of the wireframe.
+_Avoid_: feed, stream, video
+
+**Enabled**:
+A page's subscription to wireframe packets. Each page toggles it independently; the host
+stops sampling depth while no page is enabled.
+_Avoid_: active, streaming, subscribed
+
+**Depth config**:
+The runtime `StereoDepthConfig` applied on the device: confidence threshold, median
+filter, and speckle filter. It is global and shared by every page.
+_Avoid_: stereo settings, depth tuning, params
