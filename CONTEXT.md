@@ -150,7 +150,8 @@ _Avoid_: uploader, client, server
 **Acquisition ROI**:
 The fixed centered square crop the landmark model searches when no body is tracked; it
 replaces the detector as the place a pose is first found. Tracking replaces it while a body
-is visible, and losing the body for longer than the hold returns to it.
+is visible (both hips plus one knee), probing it every 10 lost frames and handing the crop
+back to it after 40.
 _Avoid_: default crop, search window, detection box
 
 **Pose record**:

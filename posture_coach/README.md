@@ -32,11 +32,13 @@ graph has exactly six nodes — ColorCamera, ImageManip, two NeuralNetwork
 No pose detector runs. The landmark model searches a fixed **acquisition ROI**:
 the centered 648x648 square of the 1152x648 preview (`x` 252..900, full image
 height), so the person stands centered. Once a body is visible the manager
-script tracks it from the previous landmarks; a crop that scores high with every
-visibility at zero counts as a loss. A lost frame keeps the last good tracked
-crop for up to 40 frames (2 s at 20 fps) — the wider acquisition square is the
-harder crop to find the body in again — and only then returns the crop to that
-center square.
+script tracks it from the previous landmarks. The crop only moves on lower-body
+evidence (both hips plus one knee visible), so a crop that scores high on a
+shoulder-only cluster cannot drag it. A lost frame keeps the last good tracked
+crop — the wider acquisition square is the harder crop to find the body in
+again — while probing that square for a single frame every 10 lost frames; a
+failed probe returns to the held crop, and after 40 lost frames (2 s at 20 fps)
+the acquisition square becomes the crop again.
 
 A subject outside the square is never acquired: the crop is fixed, so there is
 no detector to re-box them. Move the subject first; if the body still will not fit,

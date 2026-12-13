@@ -12,15 +12,11 @@ ${_TRACE} ("Starting manager script node")
 import struct
 from math import sin, cos, atan2, pi, hypot, degrees, floor, exp
 
-# Indexes of some keypoints
-left_shoulder = 11
-right_shoulder = 12
+# Indexes of the keypoints the ROI gate and tracker use
 left_hip = 23
 right_hip = 24
 left_knee = 25
 right_knee = 26
-left_ankle = 27
-right_ankle = 28
 
 # Wire contract with the ESP32 (main/pose_record.h). Little-endian:
 #   PoseHeader   '<IHHiffI' -> 24 bytes
@@ -42,8 +38,8 @@ def sigmoid(v):
 
 
 # Acquisition ROI: the fixed centered crop the landmark model searches when no body
-# is tracked. Tracking replaces it while a body is visible; after a run of frames
-# without a usable pose the crop returns to it.
+# is tracked. Tracking replaces it while a body is visible; a run of frames without a
+# usable pose returns the crop to it.
 SQN_RR_CENTER_X = ${_roi_center_x}
 SQN_RR_CENTER_Y = ${_roi_center_y}
 SQN_RR_SIZE = ${_roi_size}
@@ -51,29 +47,44 @@ rotation = 0.0
 # 40 frames is 2 s at 20 fps: long enough to ride out the landmark model dropping the
 # body at the bottom of a squat, short enough to re-acquire after a subject leaves.
 LOST_FRAMES_TO_RESET = 40
+# While holding a lost crop, probe the acquisition square once every 10 frames (0.5 s
+# at 20 fps) so one stale crop cannot pin the search for the whole hold.
+LOST_FRAMES_BEFORE_PROBE = 10
 lost_frames = 0
+held_crop = None
 
 
-def reset_roi():
-    global sqn_rr_center_x, sqn_rr_center_y, sqn_rr_size, rotation, lost_frames
-    sqn_rr_center_x = SQN_RR_CENTER_X
-    sqn_rr_center_y = SQN_RR_CENTER_Y
-    sqn_rr_size = SQN_RR_SIZE
-    rotation = 0.0
-    lost_frames = 0
+def set_crop(center_x, center_y, size, rot):
+    global sqn_rr_center_x, sqn_rr_center_y, sqn_rr_size, rotation
+    sqn_rr_center_x = center_x
+    sqn_rr_center_y = center_y
+    sqn_rr_size = size
+    rotation = rot
+
+
+def acquisition_crop():
+    set_crop(SQN_RR_CENTER_X, SQN_RR_CENTER_Y, SQN_RR_SIZE, 0.0)
 
 
 def lose_body():
-    # Keep the last good tracked crop until the loss looks permanent: it still
-    # contains the body, and the widened acquisition square is the harder crop to
-    # find that body in again.
-    global lost_frames
+    # Keep the last good tracked crop for a while: it still contains the body, and the
+    # widened acquisition square is the harder crop to find that body in again. One
+    # frame of the acquisition square is probed periodically; a failed probe returns to
+    # the held crop, and the hold ends after LOST_FRAMES_TO_RESET lost frames.
+    global lost_frames, held_crop
     lost_frames += 1
-    if lost_frames >= LOST_FRAMES_TO_RESET:
-        reset_roi()
+    if held_crop is not None:
+        set_crop(held_crop[0], held_crop[1], held_crop[2], held_crop[3])
+        held_crop = None
+    elif lost_frames >= LOST_FRAMES_TO_RESET:
+        acquisition_crop()
+        lost_frames = 0
+    elif lost_frames % LOST_FRAMES_BEFORE_PROBE == 0:
+        held_crop = (sqn_rr_center_x, sqn_rr_center_y, sqn_rr_size, rotation)
+        acquisition_crop()
 
 
-reset_roi()
+acquisition_crop()
 
 # BufferMgr is used to statically allocate buffers once
 # (replace dynamic allocation).
@@ -156,19 +167,17 @@ while True:
         lms = lm_result.getLayerFp16("Identity")
         lms_world = lm_result.getLayerFp16("Identity_4")[:99]
 
-        # An empty static crop can score above the threshold with every visibility
-        # at zero and unusable coordinates; require one visible body part before
-        # trusting the landmarks to move the ROI.
-        body_visible = False
-        for lm_id in (left_shoulder, right_shoulder, left_hip, right_hip, left_knee, right_knee, left_ankle, right_ankle):
-            if is_visible(lm_id):
-                body_visible = True
-                break
+        # An empty static crop can score above the threshold with every visibility at
+        # zero, and a shoulder-only cluster can pass a per-joint "any joint" test; the
+        # crop only moves on lower-body evidence: both hips plus one knee.
+        body_visible = (is_visible(left_hip) and is_visible(right_hip)
+                        and (is_visible(left_knee) or is_visible(right_knee)))
 
         send_result(2, lm_score, lms, lms_world)
 
         if body_visible:
             lost_frames = 0
+            held_crop = None
             # Calculate the ROI for next frame
             rrn_rr_center_x = lms[next_roi_lm_idx] / 256
             rrn_rr_center_y = lms[next_roi_lm_idx+1] / 256

@@ -6,8 +6,9 @@ The production pose graph drops the pose-detection branch: ColorCamera → Image
 (+`DivideBy255`) → landmark NN (full by default, lite optional) → Script → SPIOut, six
 nodes with no detector, no XLinkOut and no host queue. The Script node crops a fixed
 centered *Acquisition ROI* (the centered square of the preview) whenever no body is
-tracked and follows the previous landmarks while one is visible; a lost frame keeps the
-last good tracked crop for up to 40 frames before the crop returns to that square. The
+tracked and follows the previous landmarks while one is visible (both hips plus one knee).
+A lost frame keeps the last good tracked crop, probes the acquisition square for one frame
+every 10 lost frames, and hands the crop back to that square after 40 lost frames. The
 33-landmark Pose record and the ESP32 firmware are unchanged.
 
 ## Context
@@ -38,11 +39,14 @@ last good tracked crop for up to 40 frames before the crop returns to that squar
 - Acquisition requires the subject inside the centered 648x648 square of the 1152x648
   preview (`x` 252..900, full image height); the camera-placement note states this, and a
   subject outside it is never acquired.
-- A crop can score above `LM_SCORE_THRESH` with every landmark visibility at zero, so the
-  Script node requires one visible body part before moving the ROI. That gate is loose by
-  design, and the 2026-12-13 session showed its limit: a shoulder-only cluster
-  (shoulders/hips ~1.0, knees 0.42–0.47, ankles ≤0.05) that passed it, so a stricter gate
-  (both hips plus one knee) is a known improvement, not yet shipped.
+- A crop can score above `LM_SCORE_THRESH` with every landmark visibility at zero, and the
+  2026-12-13 session recorded a shoulder-only cluster (shoulders/hips ~1.0, knees
+  0.42–0.47, ankles ≤0.05) that a per-joint "any joint" test passed. The gate therefore
+  demands lower-body evidence — both hips plus one knee — before the crop moves.
+- Recovery from a lost pose is host-only: the last good tracked crop is held, a single
+  frame of the acquisition square is probed every 10 lost frames, a failed probe returns to
+  the held crop, and after 40 lost frames (2 s at 20 fps) the acquisition square becomes
+  the crop again. Without a detector there is no other way to re-box the subject.
 - `full` is the default model: in the 2026-12-13 session lite counted no reps in four
   minutes (pose present in ~30 % of records) and full counted 6 (17–30 %); `--model lite`
   stays available, and `--roi-size`/`--fps`/`--frame-height` tune acquisition and pacing

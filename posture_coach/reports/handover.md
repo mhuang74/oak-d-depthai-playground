@@ -413,10 +413,12 @@ stream does contain knees down to 40°, and no rep was reported clean. Cause, me
   median of 1.7–2.2 s (all figures from the 4 Hz `/state` sampler log, one writer, no
   duplicate timestamps; the rep table above is read from the ESP32's own rep ring, not
   from the sampler);
-- the `body_visible` gate can be passed on shoulders alone: one observed record had
+- the old `body_visible` gate could be passed on shoulders alone: one observed record had
   shoulders and hips at visibility ~1.0 clustered at `(0.66, 0.44)` with knees 0.42–0.47
   and ankles 0.01–0.05, so a degenerate box still moved the ROI and `hold_last` then kept
-  it for 2 s;
+  it for 2 s. The gate now demands both hips plus one knee, and the hold probes the
+  acquisition square every 10 lost frames (see "Follow-up change" below); both were
+  verified offline only — no hardware session after the change;
 - 46 of 48 gaps started in `DESCENDING` (32) or `BOTTOM` (14) — the landmark model drops
   the body at the bottom of the squat, and a rep whose bottom falls in a gap is credited
   with the shallowest knee that *was* seen.
@@ -434,6 +436,26 @@ disabled (0 % pose in 100 s, so tracking is what makes acquisition work; the dia
 removed). The default 648x648 acquisition square did **not** acquire this subject — its body
 sat at `x` 0.63–0.86 of the frame, partly outside the square — while `--roi-size 0.75` did;
 `roi` is the documented knob for that, and no squat threshold was touched.
+
+### Follow-up change (after the hardware session)
+
+`host/manager_script.py` was changed once more, verified offline only (no device run, the
+person was no longer available):
+
+- `body_visible` now requires **both hips plus one knee** instead of any one of eight
+  joints, so the shoulder-only cluster recorded above can no longer move the ROI;
+- loss recovery keeps the last good tracked crop and **probes the acquisition square for a
+  single frame every 10 lost frames**, returning to the held crop when the probe fails, and
+  hands the crop to the acquisition square after 40 lost frames.
+
+Offline verification: the generated 126-line script compiles; a harness that executes the
+generated prologue and the extracted gate expression confirms `shoulders only`, `both hips
+without a knee` and `one hip plus one knee` are rejected while `both hips plus either knee`
+passes; the same harness drives `lose_body()` through 40 losses and confirms the held crop
+survives 1–9, the probe swaps in the square at 10 and restores the crop at 11, the crop
+still holds at 39, and the square is adopted with the counter reset at 40. `ok: 29 squat
+checks`, `ok: 26 pose record checks`, 3 runner tests, and the six-node graph check all pass
+after the change.
 
 ### Deviations in this session
 
@@ -558,12 +580,12 @@ sat at `x` 0.63–0.86 of the frame, partly outside the square — while `--roi-
    records and the gaps sit in `DESCENDING`/`BOTTOM`, so reps are credited the shallowest
    knee that was seen and every rep was reported `SHALLOW` (recorded minima 130–150°).
    Levers, in the order they look cheapest: acquire with the documented centered square
-   (the subject sat at `x` 0.63–0.86 here) before judging the model; then tighten
-   `body_visible` to demand lower-body evidence (both hips plus one knee) so shoulder-only
-   hallucinations cannot move the ROI; then a re-acquisition that does not depend on a
-   detector (a periodic center-crop retry inside the hold window, or a tiny detector run
-   only on loss); then model/pacing changes. Do not change squat thresholds — the
-   thresholds are not what failed.
+   (the subject sat at `x` 0.63–0.86 here) before judging the model; then re-run with the
+   tightened `body_visible` gate and the probe-based recovery now in `manager_script.py`,
+   which are offline-verified but not yet exercised on the board; then a re-acquisition
+   that does not depend on a detector (a tiny detector run only on loss); then
+   model/pacing changes. Do not change squat thresholds — the thresholds are not what
+   failed.
 3. **Controlled link-loss test (5e)** if wanted beyond this session's 11 involuntary
    losses: with the barrel jack connected, unplug USB-C for ~4 s and replug; expect
    `link lost: ...`, `reconnecting in 3 s`, a new `Connected:` line, then growing `msgs`.
