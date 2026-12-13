@@ -1,0 +1,19 @@
+menu "Posture coach"
+
+config POSTURE_WIFI_SSID
+    string "Station SSID (empty: SoftAP only)"
+    default ""
+
+config POSTURE_WIFI_PASSWORD
+    string "Station password"
+    default ""
+
+config POSTURE_AP_SSID
+    string "SoftAP SSID"
+    default "oak-posture"
+
+config POSTURE_AP_PASSWORD
+    string "SoftAP password (empty: open)"
+    default "oakposture123"
+
+endmenu

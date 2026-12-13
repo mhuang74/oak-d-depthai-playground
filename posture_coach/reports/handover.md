@@ -10,8 +10,7 @@ FP16 variant cannot run), the combined graph crashes. Bootloader
 0.0.15 was flashed to 0.0.29 with user approval and the panic persists. Hostless
 operation was dropped by user decision on 2026-12-13: the coach runs with the host
 connected. Written 2026-12-13 by the agents that executed the build plan and the
-diagnosis; this report and `HARDWARE.md` are committed, while the rest of
-`posture_coach/` remains untracked.
+diagnosis; the project and diagnosis are committed with this report.
 
 Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 [`../docs/adr/0001-host-connected-squat-coach.md`](../docs/adr/0001-host-connected-squat-coach.md).
@@ -61,8 +60,8 @@ Root files touched: `CONTEXT.md` (`## Squat coach`: `Runner` entry replaced the
 
 The `posture_coach/`-local files excluded by `.gitignore` are `build/`, `sdkconfig`,
 `managed_components/`, `dependencies.lock`, and `host/.cache/` (DepthAI crash dumps
-written there by the runner). This diagnosis committed only `reports/handover.md`
-and `HARDWARE.md`; the rest of the project is still untracked.
+written there by the runner). All of `posture_coach/` except those paths is
+committed with this report.
 
 ## Verified evidence
 
@@ -302,7 +301,7 @@ no run produced a host-side error from the NNs or the Script node.
 | 4.3 | `pose-spi` | 2.34.0 | crashed ~35 s |
 | 4.4 | `pose-spi`, bootloader 0.0.29 | 2.30.0 | crashed ~25 s |
 
-Counts are the last 5 s heartbeat, not end-of-run totals. Offline `--check` (exit 0,
+Counts and times are the last 5 s heartbeat, not end-of-run totals. Offline `--check` (exit 0,
 `/tmp/diag-check.log`) built all eight graphs with the expected shapes (9/11, 9/11,
 9/11, 9/11, 2/1, 5/4, 5/4, 4/3), and `pose-spi`'s built shape equaled
 `P.build_pipeline()`.
