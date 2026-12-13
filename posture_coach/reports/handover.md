@@ -10,7 +10,8 @@ FP16 variant cannot run), the combined graph crashes. Bootloader
 0.0.15 was flashed to 0.0.29 with user approval and the panic persists. Hostless
 operation was dropped by user decision on 2026-12-13: the coach runs with the host
 connected. Written 2026-12-13 by the agents that executed the build plan and the
-diagnosis; the diagnosis changes are committed with this report.
+diagnosis; this report and `HARDWARE.md` are committed, while the rest of
+`posture_coach/` remains untracked.
 
 Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 [`../docs/adr/0001-host-connected-squat-coach.md`](../docs/adr/0001-host-connected-squat-coach.md).
@@ -58,9 +59,10 @@ Root files touched: `CONTEXT.md` (`## Squat coach`: `Runner` entry replaced the
 `Hostless pipeline` entry, `Uploader` removed), `AGENTS.md` (one sentence naming
 `posture_coach/` as the host-connected third project).
 
-The only `posture_coach/`-local files excluded from git are `build/`, `sdkconfig`,
-`managed_components/`, `dependencies.lock`, and now `host/.cache/` (DepthAI crash
-dumps written there by the runner).
+The `posture_coach/`-local files excluded by `.gitignore` are `build/`, `sdkconfig`,
+`managed_components/`, `dependencies.lock`, and `host/.cache/` (DepthAI crash dumps
+written there by the runner). This diagnosis committed only `reports/handover.md`
+and `HARDWARE.md`; the rest of the project is still untracked.
 
 ## Verified evidence
 
@@ -293,7 +295,7 @@ no run produced a host-side error from the NNs or the Script node.
 | 4 | `camera` only (preview tap; dev. 13) | 2.30.0 | survived 300 s, 5437 frames at 297 s |
 | 5 | `detect` branch only | 2.30.0 | survived 300 s, 5895 records at 296 s |
 | 6 | `landmark-divide` branch only | 2.30.0 | survived 300 s, 5890 records at 296 s |
-| 7 | `landmark-fp16` branch only | 2.30.0 | survived 300 s, 0 records (FP16 unsupported) |
+| 7 | `landmark-fp16` branch only | 2.30.0 | no panic, 0 records (FP16 config rejected) |
 | — | `pose-spi --fps 10` | 2.30.0 | crashed ~30 s |
 | 4.1 | `pose-spi` | 2.32.0 | crashed ~15 s |
 | 4.2 | `pose-spi` | 2.33.0 | crashed ~20 s |
@@ -316,11 +318,12 @@ Counts are the last 5 s heartbeat, not end-of-run totals. Offline `--check` (exi
   0.0.29`, `flash ok: True`; `/tmp/bootloader-verify.log`: `flashed 0.0.29 allowed
   False embedded 0.0.29`). The full graph still panicked, so the bootloader is not the
   cause.
-- Rung 7 (`landmark-fp16`) survived 300 s but produced zero NN outputs: `ImageManip`
-  logged `Processing failed, potentially unsupported config` 6001 times and the
-  landmark NN skipped every inference (`/tmp/diag-landmark-fp16.log`).
-  `RGBF16F16F16p` is unusable on this firmware, so the FP16 path is not a candidate;
-  the lite-model row was likewise not indicated because rung 6 survived.
+- Rung 7 (`landmark-fp16`) ran 300 s without panicking but produced zero NN outputs:
+  `ImageManip` logged `Processing failed, potentially unsupported config` 6001 times
+  and the landmark NN skipped every inference (`/tmp/diag-landmark-fp16.log`). The
+  zero output may be the variant's frame type/size config rather than firmware
+  support, so FP16 was not validated; the lite-model row was likewise not indicated
+  because rung 6 survived.
 - The RVC2 was absent from `lsusb -d 03e7:` right after the post-flash panic, then
   re-enumerated to `f63d` on its own; a whole-board power cycle is required only if it
   stops enumerating (never reset the ESP32 alone — GPIO 12 is MTDI).
@@ -385,9 +388,10 @@ in `host/.cache/depthai/crashdumps/`).
     `cam.video` with `setFpsLimit(5)` and produced zero frames in 300 s; rerun with
     `cam.preview` (production's output) produced 5437 frames at 297 s and survived. The
     zero-frame run is harness behavior, not device evidence.
-14. **Rung 7 ran but could not infer.** `landmark-fp16` survived 300 s with zero
-    records: the ImageManip logged `Processing failed, potentially unsupported config`
-    and the NN skipped every input, so FP16 is unusable on this firmware.
+14. **Rung 7 ran but could not infer.** `landmark-fp16` ran 300 s with zero records:
+    the ImageManip logged `Processing failed, potentially unsupported config` and the
+    NN skipped every input. The failure may be the variant's initialConfig frame
+    type/size, so firmware FP16 support remains unproven.
 15. **fps-10 and bootloader ordering.** `pose-spi --fps 10` was run after the ladder and
     crashed; the bootloader flash was approved by the user after that and did not fix it.
 16. **UART capture and ESP32 resets.** Setting `dtr`/`rts` false before `open()` did not
