@@ -202,6 +202,41 @@ void test_low_visibility() {
     CHECK(out.state == SQUAT_NO_POSE);
 }
 
+void test_ankle_gate() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+    build_pose(rec, 175.f, 175.f, 0.f);
+    rec.lms[27].visibility = 0.3f;
+    rec.lms[28].visibility = 0.3f;
+    SquatOutput out = engine.update(rec, t);
+    CHECK(out.valid);
+    CHECK(out.state == SQUAT_STANDING);
+
+    rec.lms[27].visibility = 0.29f;
+    rec.lms[28].visibility = 0.29f;
+    out = engine.update(rec, t);
+    CHECK(!out.valid);
+    CHECK(out.state == SQUAT_NO_POSE);
+}
+
+// A depth offset on the ankles bends the 3D knee to 150° while the x/y
+// projection stays at 175°. The engine must report the projected angle: with
+// monocular depth in the angle, a straight standing leg falls under stand_knee.
+void test_knee_projection() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+    build_pose(rec, 175.f, 175.f, 0.f);
+    const float dx = 0.0349f, dy = 0.3985f, dz = 0.2275f;
+    set_world(rec, 27, -0.1f + dx, 0.4f + dy, dz);
+    set_world(rec, 28, 0.1f + dx, 0.4f + dy, dz);
+    const SquatOutput out = engine.update(rec, t);
+    CHECK(out.valid);
+    CHECK(out.state == SQUAT_STANDING);
+    CHECK(std::fabs(out.knee - 175.f) < 0.5f);
+}
+
 void test_event_ring() {
     SquatEngine engine;
     uint32_t t = 0;
@@ -234,6 +269,8 @@ int main() {
     test_asymmetry();
     test_no_pose();
     test_low_visibility();
+    test_ankle_gate();
+    test_knee_projection();
     test_event_ring();
 
     if (g_failures == 0) {

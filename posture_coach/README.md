@@ -196,12 +196,17 @@ rep), `min_knee_rep`, `msgs`, `errors`, `last_age_ms`, `ip`, `rssi`, `lms`
 
 ## Squat rules
 
-Angles are 3D, from the hip-centred world landmarks in metres; `knee` is
-hip–knee–ankle, `hip` is shoulder–hip–knee, `torso` is mid-shoulder→mid-hip
-against world up, `asym` is the left/right knee difference. A side is used only
-when shoulder, hip, knee and ankle all have visibility ≥ 0.5 on a side; with both sides
-usable the knee/hip angles are averaged. Angles are smoothed with an EMA
-(α = 0.3), reset when no pose is visible.
+`knee` is hip–knee–ankle from the **x/y plane** of the hip-centred world
+landmarks: the monocular depth term (`wz`) is dropped because that estimate is
+the noisiest part of the angle. Dropping it is not sufficient on its own — the
+measured stand and the left/right landmark disagreement it exposed are recorded
+under "Follow-up change (knee projection)" in
+[handover.md](reports/handover.md). `hip` is shoulder–hip–knee in 3D, `torso`
+is mid-shoulder→mid-hip against world up, `asym` is the left/right knee
+difference. A side is used only when shoulder, hip and knee have visibility
+≥ 0.5 and the ankle ≥ 0.3 on that side; with both sides usable the knee/hip
+angles are averaged. Angles are smoothed with an EMA (α = 0.3), reset when no
+pose is visible.
 
 | Threshold | Value |
 | --- | --- |
@@ -247,10 +252,11 @@ full image height). Adjust distance so the whole body fills that square: too far
 BlazePose loses the ankles, too close and they fall outside the crop.
 
 If `/state` stays `NO_POSE` while `lms` is non-empty, read the ankle entries
-(`lms[27]`/`lms[28]`, third element): the ESP32 rejects a record below 0.5 even when
-the host accepted it. In the 2026-12-13 session a correctly tracked squat (image knee
-93.9°–176.7°) was rejected this way with ankle visibility 0.2–0.3, so this is the
-first thing to check before touching thresholds.
+(`lms[27]`/`lms[28]`, third element): the ESP32 rejects a record whose ankle visibility
+is below 0.3 (or shoulder, hip or knee below 0.5) even when the host accepted it. In the
+2026-12-13 session a correctly tracked squat (image knee
+93.9°–176.7°) was rejected this way with ankle visibility 0.2–0.3 under the then-0.5
+gate, so this is the first thing to check before touching thresholds.
 
 Power: 5 V on the barrel jack is required while the NNs run; the USB-C data link
 must stay attached for the whole session because the RVC2 stops its pipeline

@@ -30,6 +30,15 @@ Vec3 world(const PoseRecord& rec, int id) {
     return {lm.wx, lm.wy, lm.wz};
 }
 
+// World landmarks with the monocular depth term dropped. BlazePose estimates
+// wz poorly: a straight standing leg reads ~145° with depth in play, against
+// ~175° from the x/y plane. The knee is therefore measured in that isotropic
+// plane, which tracks the image-plane angle without an aspect-ratio constant.
+Vec3 world_xy(const PoseRecord& rec, int id) {
+    const PoseLandmark& lm = rec.lms[id];
+    return {lm.wx, lm.wy, 0.f};
+}
+
 Vec3 sub(const Vec3& a, const Vec3& b) {
     return {a.x - b.x, a.y - b.y, a.z - b.z};
 }
@@ -83,9 +92,10 @@ float min_visibility4(const PoseRecord& rec, int a, int b, int c, int d) {
     return m;
 }
 
-bool side_usable(const PoseRecord& rec, int shoulder, int hip, int knee, int ankle, float min_vis) {
+bool side_usable(const PoseRecord& rec, int shoulder, int hip, int knee, int ankle,
+                 float min_vis, float min_ankle_vis) {
     return visibility(rec, shoulder) >= min_vis && visibility(rec, hip) >= min_vis &&
-           visibility(rec, knee) >= min_vis && visibility(rec, ankle) >= min_vis;
+           visibility(rec, knee) >= min_vis && visibility(rec, ankle) >= min_ankle_vis;
 }
 
 }  // namespace
@@ -104,9 +114,9 @@ SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
     }
 
     const bool left_ok = side_usable(rec, kLeftShoulder, kLeftHip, kLeftKnee, kLeftAnkle,
-                                     cfg_.min_visibility);
+                                     cfg_.min_visibility, cfg_.min_ankle_visibility);
     const bool right_ok = side_usable(rec, kRightShoulder, kRightHip, kRightKnee, kRightAnkle,
-                                      cfg_.min_visibility);
+                                      cfg_.min_visibility, cfg_.min_ankle_visibility);
     if (!left_ok && !right_ok) {
         reset_tracking();
         fill_events(&out);
@@ -122,10 +132,10 @@ SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
     float asym = 0.f;
     float conf = 0.f;
 
-    const float left_knee_angle =
-        angle_deg(left_hip, world(rec, kLeftKnee), world(rec, kLeftAnkle));
-    const float right_knee_angle =
-        angle_deg(right_hip, world(rec, kRightKnee), world(rec, kRightAnkle));
+    const float left_knee_angle = angle_deg(world_xy(rec, kLeftHip), world_xy(rec, kLeftKnee),
+                                            world_xy(rec, kLeftAnkle));
+    const float right_knee_angle = angle_deg(world_xy(rec, kRightHip), world_xy(rec, kRightKnee),
+                                             world_xy(rec, kRightAnkle));
 
     if (left_ok && right_ok) {
         knee_raw = 0.5f * (left_knee_angle + right_knee_angle);

@@ -29,6 +29,7 @@ struct SquatConfig {
     float torso_max = 30.f;
     float asymmetry_max = 15.f;
     float min_visibility = 0.5f;
+    float min_ankle_visibility = 0.3f;
     float ema_alpha = 0.3f;
 };
 

@@ -9,8 +9,9 @@ rep reports `SHALLOW` because the landmark stream is only 17–30 % continuous a
 fall in `DESCENDING`/`BOTTOM`. A second hardware session on 2026-12-13, after the
 `body_visible`/recovery change, re-passed the stability gate (`alive 300 s`, no new dump,
 ~19.3 records/s) but could not re-verify squat behaviour: the ESP32's ankle-visibility
-gate (0.5) and its 3D world-landmark standing knee (140–156° measured against a 160°
-threshold) rejected the records even though the image landmarks tracked a full squat
+gate (0.5 at the time; the ankle floor is 0.3 since the follow-up change recorded under
+"Re-verification 2026-12-13") and its 3D world-landmark standing knee (140–156° measured
+against a 160° threshold) rejected the records even though the image landmarks tracked a full squat
 cleanly (knee 93.9°–176.7°), so `reps` stayed at 7. Neither limit is new: the first
 session's rep ring already recorded minima of 130–150° while the stream carried 40°, and
 the gate change touches only which crop the *host* tracks, not the ESP32's angle source. Details in "Re-verification
@@ -43,7 +44,7 @@ Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 | Status page + `/state` over WiFi/mDNS | done, verified |
 | Pose records over SPI to the ESP32 | done, verified — both `count=0` (24 B) and `count=33` (816 B) captured |
 | Link-loss recovery (runner reopens after the RVC2 drops) | verified — 11 reopen cycles observed live |
-| Squat behaviour with a person | **partially verified, not re-verified after the gate change** — 6 reps counted with `TORSO_LEAN`/`ASYMMETRY` (first session); the second session's records were rejected by the ankle-visibility gate and the world-knee standing threshold — see "Re-verification 2026-12-13" |
+| Squat behaviour with a person | **partially verified** — 6 reps counted with `TORSO_LEAN`/`ASYMMETRY` (first session); after the ankle gate dropped to 0.3 and the knee moved to the x/y projection, `state` reaches `DESCENDING`/`BOTTOM`/`ASCENDING` and one rep counted (`SHALLOW`+`ASYMMETRY`), but the stationary stand still reads 143–150° with `asym` 49–68°: one knee's landmarks are laterally displaced, not the thresholds — see "Follow-up change (knee projection)" |
 | Hostless proof (host exits / USB-C removed) | dropped by user decision — see "The host must hold the link" |
 
 ## Files
@@ -169,7 +170,8 @@ pose 1000: 24 bytes magic=314D4F50 count=0 lm=0.00
   `NO_POSE`). Either the detector fired on a false positive and the landmark NN
   emitted unusable points, or visibilities are packed wrong for a real subject. A
   person in frame is required to tell those apart; the framing/visibility gate
-  (`≥ 0.5` on shoulder, hip, knee, ankle) is what rejected it.
+  (`≥ 0.5` on shoulder, hip, knee, ankle at the time; the ankle floor is 0.3 since the
+  follow-up change) is what rejected it.
 
 ### Runner holds and reopens the link (step 5c)
 
@@ -418,21 +420,118 @@ Squat checks with a person, three sessions' worth of framing attempts:
   **93.9° at depth to 176.7° standing** — a full, well-tracked squat.
 - The ESP32 accepted none of it. At the framing where the whole body fits the acquisition
   square (body ≈ 65 % of frame height) the minimum ankle visibility during the same trace
-  was **0.27**, below the firmware's 0.5 gate, so `state` stayed `NO_POSE`. At the closer
-  framing reached earlier in the session (ankles 0.67–0.90, `conf` up to 0.87) the records
-  were accepted but the **3D world-landmark** knee read 140–156° while standing, below the
+  was **0.27**, below the firmware's gate (0.5 at the time; ankle 0.3 since the follow-up
+  change), so `state` stayed `NO_POSE`. At the closer framing reached earlier in the
+  session (ankles 0.67–0.90, `conf` up to 0.87) the records were accepted but the **3D
+  world-landmark** knee read 140–156° while standing, below the
   engine's 160° standing threshold, so no rep could complete; `reps` stayed at 7 and no
   new event appeared. This is the same signature as the first session (recorded minima
   130–150° while the stream carried 40°, resting `asym` 15–21° on a symmetric stance), so
   it is the known depth (`Identity_4`) bias, not a regression from the gate/recovery
   change, which only decides which crop the host tracks.
 - ROI attempts: `0.5625` (default), `0.75`, `1.0` (feet lost at the frame bottom) and
-  `0.45` (head clipped, every visibility zero). No configuration made ankles ≥ 0.5 and a
-  stable ≥ 160° standing angle coincide.
+  `0.45` (head clipped, every visibility zero). No configuration made ankles ≥ 0.5 (the
+  gate at the time; 0.3 since) and a stable ≥ 160° standing angle coincide.
 - No squat threshold or firmware file was changed, per plan. The next lever is on the
   board side: the ankle gate (firmware `min_visibility`) and/or a host-side angle source
   that does not depend on the monocular world landmarks (the image-plane angles are good);
   both need a decision before they are changed.
+
+#### Follow-up change (ankle gate 0.3), re-verified on the board 2026-12-13
+
+Decision taken: the ankle comparison alone moved to **0.3**
+(`SquatConfig::min_ankle_visibility`); shoulder, hip and knee keep
+`min_visibility` 0.5. `side_usable` now takes both thresholds, and `conf` still reports
+the true minimum visibility of the used side(s), so an accepted record can report `conf`
+0.30–0.49.
+
+Offline proof (compiled host-side, no hardware): `ok: 33 squat checks` — including
+`test_ankle_gate`, which accepts ankles at exactly 0.30 (`valid`, `STANDING`) and rejects
+0.29 (`NO_POSE`); `ok: 26 pose record checks`; runner `Ran 3 tests … OK`.
+
+Hardware, same session, production runner (`model full fps 20 roi 0.5625`):
+
+- Flash: `idf.py -p /dev/ttyUSB0 flash` → `Hash of data verified`, `Hard resetting via RTS
+  pin`; boot banner `posture_coach` compile time `Dec 13 2026 18:44:17`, `WIFI: got IP
+  192.168.8.138`, `MDNS: http://posture.local/`, `Free heap after web server: 190696
+  bytes`. `/state` restarted at `seq 0`, `uptime_ms` 21 s, `reps` 0 — a genuine reset, not
+  the RVC2's retained pipeline.
+- Runner: `Connected: DM1098OAKD_WIFI | USB UsbSpeed.HIGH | 14442C1021A85BD700`, ~22
+  Pose records/s, `last_age_ms` ≤ 53. Crash dumps **19 before and 19 after**; no
+  `has crashed`, no `[fatal]`. `Timeout: no response from remote device...` appears in
+  UART until the host attaches, as expected with no host holding the link.
+- Gate, `/state` sampled at 1 Hz: records the old 0.5 ankle floor would have rejected are
+  now accepted. `vis_a` 0.47/0.48 with `conf` 0.48 → `state` `DESCENDING` (both ankles
+  below 0.5, so both sides were unusable before); `vis_a` 0.19/0.43 with `conf` 0.43 →
+  `BOTTOM`, the single-side path with the left ankle below 0.3 while the used right side's
+  own minimum was 0.43, still under the old floor. The `vis_a` 0.24/0.56 → `BOTTOM` sample
+  (`conf` 0.56) proves nothing about the change: its used side was already ≥ 0.5, so the
+  old gate admitted it too. Closer framing (ankles 0.90–0.99, `conf` up to 0.99) cycled
+  `DESCENDING → BOTTOM → ASCENDING`.
+- Reps still do not count, and the blocker is the known world-landmark bias, not the gate.
+  Over 150 samples at 5 Hz (~48 s) spanning three slow squats: `DESCENDING` 21, `BOTTOM`
+  39, `ASCENDING` 33, `NO_POSE` 57 (landmark-stream gaps plus the subject leaving frame at
+  the end); knee 35.8°–**144.6°**, `conf` up to 0.98, `reps` 0, `events` empty, no sample
+  reached `STANDING`. Standing knee 144.6° is below `stand_knee` 160°, so no rep can
+  complete. `stand_knee`/`descend_knee`/`bottom_knee` are unchanged, by plan — lowering the
+  standing threshold (or taking knee angles from the image plane) needs a separate
+  decision.
+
+Status after this change: the visibility gate no longer rejects a well-tracked squat; the
+**world-landmark standing knee is the only remaining blocker** to counting reps.
+
+#### Follow-up change (knee projection), re-verified on the board 2026-12-13
+
+Change: the knee angle now comes from the **x/y projection** of the hip-centred world
+landmarks (`world_xy`, `wz` dropped); `hip` and `torso` stay 3D. Offline proof:
+`ok: 36 squat checks`, including `test_knee_projection`, which builds a pose whose 3D knee
+is 150° and whose x/y projection is 175° and asserts the engine reports 175° / `STANDING`.
+Flashed (`Hash of data verified`), board reset, runner up (`Connected:`, crash dumps 19
+before and 19 after, no `has crashed`).
+
+Result: **the stationary stand did not move.** 28 samples at 2.5 Hz while standing still,
+`conf` 0.86–0.97: knee **143.4–150.6°** (mean ≈ 146), `asym` **49–68°**. That two-sided
+mean is indistinguishable from the 3D reading it replaced (144.6°), so depth error is not
+what holds it down; the ceiling did move, see the squat run below.
+
+Where the remaining loss is, measured on one stationary frame (per-side angles computed
+from `/state` `lms` image coordinates, `x` scaled by 1152/648; the firmware's projected
+world x/y is not exposed, so its per-side split is inferred from `knee` and `asym`):
+
+| Side | image x of hip/knee/ankle | image y | image-plane knee | firmware split (inferred) |
+| --- | --- | --- | --- | --- |
+| right | 0.46 / 0.46 / 0.46 | 0.42 / 0.56 / 0.68 | 180.0° | ≈ 178° |
+| left | 0.54 / 0.56 / 0.53 | 0.43 / 0.56 / 0.68 | 141.2° | ≈ 112° |
+
+Both legs have identical y for hip, knee and ankle, so the stance is not staggered — the
+left knee landmark sits ~23 px laterally outside the hip–ankle line while the right leg is
+a perfectly straight vertical. The left/right disagreement is therefore a landmark defect,
+not a pose, and it is what drags the two-side mean of 145° (and `asym` 49–68° against the
+15° `ASYMMETRY` threshold). The projected world x/y is also not the same estimate as the
+image landmarks: the same left knee reads 141° from the image coordinates and ≈ 112° from
+the world x/y, so option "use the image-plane angle instead" would read 180/141 →
+mean ≈ 160.5°, `asym` ≈ 39° at this framing — still at the boundary and still tripping
+`ASYMMETRY`.
+
+Squats (150 samples at 5 Hz, ~48 s): `STANDING` 1, `DESCENDING` 22, `BOTTOM` 2,
+`ASCENDING` 11, `NO_POSE` 114; knee 90.9–**162.2°**; `reps` 0 → **1**; one event at
+`t` 601204 ms with faults `SHALLOW` + `ASYMMETRY`, `min_knee` 134.2, torso 20.7, `asym`
+70.7. The single completed rep crossed 160° only on a frame where `asym` reported 0 — the
+single-side path, i.e. one side was below the visibility gate. Counting is therefore still
+accidental, and every counted rep would carry `ASYMMETRY`.
+
+Verdict: **partial, and the headline is the left/right disagreement, not the threshold.**
+The projection works as an angle source — it removes the depth term and the knee ceiling
+rose from 144.6° (3D) to 162.2°, above `stand_knee` 160° — so it is not a dead end. What
+it did not do is make counting reliable: the stationary two-sided mean stays at 143–150°
+while the per-side knees disagree by **55–75°**, which drags the mean under 160 for most
+of the run (114 of 150 samples `NO_POSE`) and lets the one completed rep through only on a
+single-side frame at `conf` 0.66, still stamped `ASYMMETRY` (70.7) and `SHALLOW`
+(`min_knee_rep` 134.2). Threshold retuning stays premature at `asym` 49–68° while standing.
+Next target is that asymmetry, not `stand_knee`: reject (rather than average) a side whose
+per-side angle disagrees, fix the framing/view so the sagittal knee bend is visible in the
+plane being measured, or take the angle from a source that is not the monocular world
+landmarks.
 
 ### Squat behaviour: partial
 
