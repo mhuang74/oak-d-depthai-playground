@@ -148,7 +148,7 @@ case $project in
     else
       docker_args+=(python:3.12-slim bash -lc "$inner" oak-start)
     fi
-    announce="3d_wireframe: page http://localhost:$port/; Ctrl-C stops"
+    announce="3d_wireframe: page http://0.0.0.0:$port/; Ctrl-C stops"
     ;;
 esac
 
