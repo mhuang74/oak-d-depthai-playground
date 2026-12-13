@@ -260,6 +260,209 @@ void test_event_ring() {
     CHECK(out.events[9].t_ms > out.events[0].t_ms);
 }
 
+SquatOutput do_rep(SquatEngine& engine, PoseRecord& rec, uint32_t& t_ms, float knee_deg,
+                   float torso_deg = 0.f) {
+    build_pose(rec, 175.f, 175.f, torso_deg);
+    run(engine, rec, t_ms, 4);
+    build_pose(rec, 140.f, 140.f, torso_deg);
+    run(engine, rec, t_ms, 6);
+    build_pose(rec, knee_deg, knee_deg, torso_deg);
+    run(engine, rec, t_ms, 10);
+    build_pose(rec, 140.f, 140.f, torso_deg);
+    run(engine, rec, t_ms, 8);
+    build_pose(rec, 175.f, 175.f, torso_deg);
+    return run(engine, rec, t_ms, 8);
+}
+
+SquatOutput calibrate_five(SquatEngine& engine, PoseRecord& rec, uint32_t& t_ms,
+                           float knee_deg) {
+    build_pose(rec, 175.f, 175.f, 0.f);
+    run(engine, rec, t_ms, 3);
+    engine.toggle_calibration(t_ms);
+    run(engine, rec, t_ms, 102);  // past the five-second countdown
+    SquatOutput out = {};
+    for (int i = 0; i < kGoldReps; i++) {
+        out = do_rep(engine, rec, t_ms, knee_deg);
+    }
+    return out;
+}
+
+void test_gold_countdown_ignores_reps() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+
+    build_pose(rec, 175.f, 175.f, 0.f);
+    run(engine, rec, t, 3);
+    engine.request_calibration(t);
+    SquatOutput out = engine.update(rec, t);
+    CHECK(out.cal_state == SQUAT_CAL_COUNTDOWN);
+    CHECK(out.cal_remaining_ms > 0);
+    CHECK(out.cal_remaining_ms <= kGoldCountdownMs);
+
+    out = do_rep(engine, rec, t, 100.f);
+    CHECK(out.reps == 1);
+    CHECK(out.cal_state == SQUAT_CAL_COUNTDOWN);
+    CHECK(out.cal_reps == 0);
+
+    out = run(engine, rec, t, 70);
+    CHECK(out.cal_state == SQUAT_CAL_RECORDING);
+    CHECK(out.cal_remaining_ms == 0);
+    CHECK(out.cal_reps == 0);
+}
+
+void test_gold_records_five_and_medians() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+
+    build_pose(rec, 175.f, 175.f, 0.f);
+    run(engine, rec, t, 3);
+    engine.request_calibration(t);
+    SquatOutput out = run(engine, rec, t, 102);
+    CHECK(out.cal_state == SQUAT_CAL_RECORDING);
+
+    const float knees[kGoldReps] = {90.f, 95.f, 100.f, 105.f, 110.f};
+    for (int i = 0; i < kGoldReps; i++) {
+        out = do_rep(engine, rec, t, knees[i]);
+        if (i < kGoldReps - 1) {
+            CHECK(out.cal_reps == i + 1);
+            CHECK(out.cal_state == SQUAT_CAL_RECORDING);
+        }
+    }
+
+    CHECK(out.cal_state == SQUAT_CAL_READY);
+    CHECK(out.cal_reps == 5);
+    CHECK(out.gold.valid);
+    CHECK(out.gold.reps == 5);
+    CHECK(std::fabs(out.gold.min_knee - 100.f) < 3.f);
+    CHECK(out.gold.torso < 1.f);
+    CHECK(out.gold.asym < 1.f);
+    CHECK(engine.take_gold_change());
+    CHECK(!engine.take_gold_change());
+
+    build_pose(rec, 175.f, 175.f, 0.f);
+    out = engine.update(rec, t);
+    t += 50;
+    CHECK(out.cal_state == SQUAT_CAL_READY);
+    CHECK(!engine.take_gold_change());
+}
+
+void test_gold_toggle_stop_discards_partial() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+
+    build_pose(rec, 175.f, 175.f, 0.f);
+    run(engine, rec, t, 3);
+    engine.toggle_calibration(t);
+    run(engine, rec, t, 102);
+    SquatOutput out = do_rep(engine, rec, t, 100.f);
+    CHECK(out.cal_state == SQUAT_CAL_RECORDING);
+    CHECK(out.cal_reps == 1);
+    engine.toggle_calibration(t);
+    build_pose(rec, 175.f, 175.f, 0.f);
+    out = engine.update(rec, t);
+    t += 50;
+    CHECK(out.cal_state == SQUAT_CAL_IDLE);
+    CHECK(!out.gold.valid);
+    CHECK(out.cal_reps == 0);
+
+    out = calibrate_five(engine, rec, t, 100.f);
+    CHECK(out.gold.valid);
+    const GoldStandard before = out.gold;
+
+    engine.toggle_calibration(t);
+    out = run(engine, rec, t, 102);
+    CHECK(out.cal_state == SQUAT_CAL_RECORDING);
+    do_rep(engine, rec, t, 130.f);
+    out = do_rep(engine, rec, t, 130.f);
+    CHECK(out.cal_reps == 2);
+    engine.toggle_calibration(t);
+    out = run(engine, rec, t, 2);
+    CHECK(out.cal_state == SQUAT_CAL_READY);
+    CHECK(out.cal_reps == 5);
+    CHECK(out.gold.valid);
+    CHECK(out.gold.min_knee == before.min_knee);
+    CHECK(out.gold.torso == before.torso);
+    CHECK(out.gold.asym == before.asym);
+    CHECK(!out.verdict.valid);
+
+    engine.toggle_calibration(t);
+    out = run(engine, rec, t, 1);
+    CHECK(out.cal_state == SQUAT_CAL_COUNTDOWN);
+    engine.toggle_calibration(t);
+    out = run(engine, rec, t, 2);
+    CHECK(out.cal_state == SQUAT_CAL_READY);
+    CHECK(out.gold.min_knee == before.min_knee);
+    CHECK(out.gold.torso == before.torso);
+    CHECK(out.gold.asym == before.asym);
+}
+
+void test_gold_verdict_relative() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+
+    SquatOutput out = calibrate_five(engine, rec, t, 100.f);
+    CHECK(out.gold.valid);
+
+    out = do_rep(engine, rec, t, 100.f);
+    CHECK(out.verdict.valid);
+    CHECK(out.verdict.good);
+    CHECK(out.verdict.faults == 0);
+
+    out = do_rep(engine, rec, t, 80.f);
+    CHECK(out.verdict.valid);
+    CHECK(out.verdict.good);
+
+    out = do_rep(engine, rec, t, 115.f);
+    CHECK(out.verdict.valid);
+    CHECK(!out.verdict.good);
+    CHECK((out.verdict.faults & GOLD_FAULT_DEPTH) != 0);
+    CHECK((out.verdict.faults & GOLD_FAULT_TORSO) == 0);
+    CHECK((out.verdict.faults & GOLD_FAULT_ASYM) == 0);
+
+    out = do_rep(engine, rec, t, 95.f, 20.f);
+    CHECK(out.verdict.valid);
+    CHECK((out.verdict.faults & GOLD_FAULT_TORSO) != 0);
+
+    build_pose(rec, 175.f, 175.f, 0.f);
+    run(engine, rec, t, 4);
+    build_pose(rec, 140.f, 140.f, 0.f);
+    run(engine, rec, t, 6);
+    build_pose(rec, 80.f, 105.f, 0.f);
+    run(engine, rec, t, 10);
+    build_pose(rec, 140.f, 140.f, 0.f);
+    run(engine, rec, t, 8);
+    build_pose(rec, 175.f, 175.f, 0.f);
+    out = run(engine, rec, t, 8);
+    CHECK(out.verdict.valid);
+    CHECK((out.verdict.faults & GOLD_FAULT_ASYM) != 0);
+}
+
+void test_gold_loaded() {
+    SquatEngine engine;
+    uint32_t t = 0;
+    PoseRecord rec;
+
+    engine.load_gold({true, 5, 100.f, 5.f, 3.f});
+    build_pose(rec, 175.f, 175.f, 0.f);
+    SquatOutput out = engine.update(rec, t);
+    t += 50;
+    CHECK(out.cal_state == SQUAT_CAL_READY);
+    CHECK(out.cal_reps == 5);
+    CHECK(out.gold.valid);
+    CHECK(out.gold.reps == 5);
+    CHECK(out.gold.min_knee == 100.f);
+    CHECK(out.gold.torso == 5.f);
+    CHECK(out.gold.asym == 3.f);
+
+    out = do_rep(engine, rec, t, 100.f);
+    CHECK(out.verdict.valid);
+    CHECK(out.verdict.good);
+}
+
 }  // namespace
 
 int main() {
@@ -272,6 +475,11 @@ int main() {
     test_ankle_gate();
     test_knee_projection();
     test_event_ring();
+    test_gold_countdown_ignores_reps();
+    test_gold_records_five_and_medians();
+    test_gold_toggle_stop_discards_partial();
+    test_gold_verdict_relative();
+    test_gold_loaded();
 
     if (g_failures == 0) {
         printf("ok: %d squat checks\n", g_checks);

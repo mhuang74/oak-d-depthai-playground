@@ -1,5 +1,6 @@
 #include "squat_engine.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -98,14 +99,26 @@ bool side_usable(const PoseRecord& rec, int shoulder, int hip, int knee, int ank
            visibility(rec, knee) >= min_vis && visibility(rec, ankle) >= min_ankle_vis;
 }
 
+float median5(const float* v) {
+    float s[kGoldReps];
+    for (int i = 0; i < kGoldReps; i++) {
+        s[i] = v[i];
+    }
+    std::sort(s, s + kGoldReps);
+    return s[kGoldReps / 2];
+}
+
 }  // namespace
 
 SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
+    advance_calibration(now_ms);
+
     SquatOutput out = {};
     out.state = SQUAT_NO_POSE;
     out.reps = reps_;
     out.faults = last_faults_;
     out.min_knee_rep = last_min_knee_;
+    fill_calibration(&out);
 
     if (rec.header.count != 33) {
         reset_tracking();
@@ -191,6 +204,10 @@ SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
     out.asym = asym;
     out.conf = conf;
 
+    if (cal_state_ == SQUAT_CAL_RECORDING && !rep_active_ && knee >= cfg_.stand_knee) {
+        cal_armed_ = true;
+    }
+
     if (rep_active_) {
         if (knee < min_knee_) {
             min_knee_ = knee;
@@ -219,6 +236,17 @@ SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
             last_faults_ = faults;
             last_min_knee_ = min_knee_;
             append_event(now_ms, faults, min_knee_, max_torso_, max_asym_);
+            if (cal_state_ == SQUAT_CAL_RECORDING && cal_armed_) {
+                cal_min_knee_[cal_count_] = min_knee_;
+                cal_torso_[cal_count_] = max_torso_;
+                cal_asym_[cal_count_] = max_asym_;
+                cal_count_++;
+                if (cal_count_ >= kGoldReps) {
+                    finish_calibration();
+                }
+            } else if (cal_state_ == SQUAT_CAL_READY) {
+                evaluate_gold(min_knee_, max_torso_, max_asym_);
+            }
             rep_active_ = false;
         }
     } else if (knee < cfg_.descend_knee) {
@@ -245,6 +273,7 @@ SquatOutput SquatEngine::update(const PoseRecord& rec, uint32_t now_ms) {
     out.reps = reps_;
     out.faults = last_faults_;
     out.min_knee_rep = last_min_knee_;
+    fill_calibration(&out);
     fill_events(&out);
     return out;
 }
@@ -256,6 +285,9 @@ void SquatEngine::reset_tracking() {
     min_knee_ = 0.f;
     max_torso_ = 0.f;
     max_asym_ = 0.f;
+    if (cal_state_ == SQUAT_CAL_RECORDING) {
+        cal_armed_ = false;
+    }
 }
 
 void SquatEngine::append_event(uint32_t t_ms, uint8_t faults, float knee, float torso,
@@ -275,4 +307,97 @@ void SquatEngine::fill_events(SquatOutput* out) const {
     for (uint8_t i = 0; i < event_count_; i++) {
         out->events[i] = events_[(start + i) % kSquatEventRing];
     }
+}
+
+void SquatEngine::fill_calibration(SquatOutput* out) const {
+    out->cal_state = cal_state_;
+    out->cal_remaining_ms = cal_remaining_ms_;
+    out->cal_reps = cal_count_;
+    out->gold = gold_;
+    out->verdict = verdict_;
+}
+
+void SquatEngine::request_calibration(uint32_t now_ms) {
+    cal_state_ = SQUAT_CAL_COUNTDOWN;
+    cal_start_ms_ = now_ms;
+    cal_remaining_ms_ = kGoldCountdownMs;
+    cal_armed_ = false;
+    cal_count_ = 0;
+    verdict_ = {};
+}
+
+void SquatEngine::stop_calibration() {
+    cal_armed_ = false;
+    cal_remaining_ms_ = 0;
+    cal_count_ = gold_.valid ? gold_.reps : 0;
+    cal_state_ = gold_.valid ? SQUAT_CAL_READY : SQUAT_CAL_IDLE;
+    verdict_ = {};
+}
+
+void SquatEngine::toggle_calibration(uint32_t now_ms) {
+    if (cal_state_ == SQUAT_CAL_COUNTDOWN || cal_state_ == SQUAT_CAL_RECORDING) {
+        stop_calibration();
+    } else {
+        request_calibration(now_ms);
+    }
+}
+
+void SquatEngine::load_gold(const GoldStandard& gold) {
+    cal_armed_ = false;
+    cal_remaining_ms_ = 0;
+    verdict_ = {};
+    if (!gold.valid || gold.reps != kGoldReps) {
+        gold_ = {};
+        cal_state_ = SQUAT_CAL_IDLE;
+        cal_count_ = 0;
+        return;
+    }
+    gold_ = gold;
+    cal_state_ = SQUAT_CAL_READY;
+    cal_count_ = gold.reps;
+}
+
+bool SquatEngine::take_gold_change() {
+    const bool changed = gold_changed_;
+    gold_changed_ = false;
+    return changed;
+}
+
+void SquatEngine::advance_calibration(uint32_t now_ms) {
+    cal_remaining_ms_ = 0;
+    if (cal_state_ != SQUAT_CAL_COUNTDOWN) {
+        return;
+    }
+    const uint32_t elapsed = now_ms - cal_start_ms_;  // wraps safely for 5 s
+    if (elapsed < kGoldCountdownMs) {
+        cal_remaining_ms_ = kGoldCountdownMs - elapsed;
+    } else {
+        cal_state_ = SQUAT_CAL_RECORDING;
+        cal_armed_ = false;  // require a clean standing frame before capture
+    }
+}
+
+void SquatEngine::finish_calibration() {
+    gold_ = {true, static_cast<uint8_t>(kGoldReps), median5(cal_min_knee_),
+             median5(cal_torso_), median5(cal_asym_)};
+    cal_count_ = kGoldReps;
+    cal_state_ = SQUAT_CAL_READY;
+    cal_remaining_ms_ = 0;
+    cal_armed_ = false;
+    verdict_ = {};
+    gold_changed_ = true;
+}
+
+void SquatEngine::evaluate_gold(float min_knee, float torso, float asym) {
+    uint8_t faults = 0;
+    if (min_knee > gold_.min_knee + kGoldToleranceDeg) {
+        faults |= GOLD_FAULT_DEPTH;
+    }
+    if (torso > gold_.torso + kGoldToleranceDeg) {
+        faults |= GOLD_FAULT_TORSO;
+    }
+    if (asym > gold_.asym + kGoldToleranceDeg) {
+        faults |= GOLD_FAULT_ASYM;
+    }
+    verdict_ = {true, faults == 0, faults, min_knee, torso, asym};
 }
