@@ -2,9 +2,9 @@
 
 Status: implemented and verified on the physical OAK-D-IoT-40. Committed as
 `6a6148c` (`feat: add host-side 3D wireframe viewer`); updated 2026-12-12 by the
-metric-depth / full-FOV follow-up in the last section (follow-up code uncommitted, this
-report untracked). Sections above the follow-up describe the `6a6148c` session and its
-evidence.
+metric-depth / full-FOV follow-up in the last section, committed as `91e64fd`
+(`feat(3d_wireframe): full-FOV color and depth-colored links`). Sections above the
+follow-up describe the `6a6148c` session and its evidence.
 
 Run from `3d_wireframe/`:
 
