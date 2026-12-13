@@ -15,7 +15,8 @@ The machine-side process that uploads a pipeline to the RVC2 over USB.
 _Avoid_: client, server, PC
 
 **Pipeline**:
-A graph uploaded to the RVC2 at runtime — here ColorCamera → VideoEncoder → SPIOut.
+A graph uploaded to the RVC2 at runtime: in `jpeg_webserver`, ColorCamera → VideoEncoder
+→ SPIOut; in `posture_coach`, ColorCamera → landmark NN → Script → SPIOut.
 _Avoid_: program, app, firmware
 
 **Firmware**:
@@ -145,6 +146,12 @@ _Avoid_: stereo settings, depth tuning, params
 The host process that opens the RVC2, uploads the pose pipeline and holds the USB link for
 the whole session, reopening the device after a link loss.
 _Avoid_: uploader, client, server
+
+**Acquisition ROI**:
+The fixed centered square crop the landmark model searches when no body is tracked; it
+replaces the detector as the place a pose is first found. Tracking replaces it while a body
+is visible, and losing the body for longer than the hold returns to it.
+_Avoid_: default crop, search window, detection box
 
 **Pose record**:
 The compact landmark message the RVC2 sends over SPI to the ESP32: image landmarks with

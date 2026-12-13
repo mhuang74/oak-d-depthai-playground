@@ -14,11 +14,9 @@ SCLK 14, CS 15, HANDSHAKE 2.
 
 ```mermaid
 flowchart LR
-  cam["ColorCamera<br/>1152x648 ISP 3/5"] --> pd["Pose detection NN<br/>+ custom post"]
-  cam --> lm["ImageManip + DivideBy255"]
+  cam["ColorCamera<br/>1152x648 ISP 3/5"] --> lm["ImageManip<br/>crop ROI, 256x256<br/>+ DivideBy255"]
   lm --> lmn["Landmark NN<br/>full"]
-  pd --> mgr["Script: manager<br/>packs Pose record"]
-  lmn --> mgr
+  lmn --> mgr["Script: manager<br/>tracks ROI, packs Pose record"]
   mgr --> spi["SPIOut<br/>stream 'pose'<br/>bus 0"]
   spi -- "SPI2 MOSI/MISO/SCLK/CS<br/>handshake GPIO2" --> esp["ESP32<br/>pose_rx task<br/>SquatEngine"]
   esp --> page["GET / and /state<br/>WiFi + mDNS"]
@@ -27,8 +25,25 @@ flowchart LR
 
 The ESP32 is the event and status node: it does not decode JPEG and runs no
 vision. All BlazePose inference happens on the RVC2's 4 TOPS; after upload the
-graph has exactly one sink (`SPIOut` stream `pose`), so no host queue can stall
-it.
+graph has exactly six nodes — ColorCamera, ImageManip, two NeuralNetwork
+(DivideBy255 and the landmark model), Script, SPIOut — and exactly one sink
+(`SPIOut` stream `pose`), so no host queue can stall it.
+
+No pose detector runs. The landmark model searches a fixed **acquisition ROI**:
+the centered 648x648 square of the 1152x648 preview (`x` 252..900, full image
+height), so the person stands centered. Once a body is visible the manager
+script tracks it from the previous landmarks; a crop that scores high with every
+visibility at zero counts as a loss. A lost frame keeps the last good tracked
+crop for up to 40 frames (2 s at 20 fps) — the wider acquisition square is the
+harder crop to find the body in again — and only then returns the crop to that
+center square.
+
+A subject outside the square is never acquired: the crop is fixed, so there is
+no detector to re-box them. Move the subject first; if the body still will not fit,
+`--roi-size 0.75` widens the search, but any value above `0.5625` asks for a crop
+taller than the preview, which ImageManip clips to the image height and then
+stretches to 256x256 — it is not a square crop any more, so prefer moving the
+subject over changing this and never change squat thresholds to compensate.
 
 ## Build the firmware
 
@@ -108,10 +123,19 @@ docker run --rm --name oak-posture --privileged \
             && exec python -u main.py'
 ```
 
+Options go after `main.py`:
+
+| Option | Meaning |
+| --- | --- |
+| `--model {full,lite}` | landmark model; default `full` |
+| `--fps F` | camera preview frame rate; default `20` |
+| `--frame-height H` | preview height in pixels, snapped to the nearest valid ISP scale; default `640` → `1152x648` |
+| `--roi-size S` | acquisition ROI side as a fraction of the preview width; default the full preview height (`0.5625`) |
+
 Expected host log:
 
 ```
-preview 1152x648 isp 3/5 pad_h 252
+preview 1152x648 isp 3/5 pad_h 252 model full fps 20 roi 0.5625
 holding the device open; Ctrl-C or docker stop oak-posture to end
 connecting...
 Connected: <name> | USB UsbSpeed.HIGH | 14442C1021A85BD700
@@ -215,9 +239,10 @@ firmware adds no task-watchdog reset.
 
 ## Camera placement and power
 
-Camera level at chest height, 2–3 m away, whole body including ankles inside the
-square preview, one person. If ankles are cut off, move back or adjust the
-camera height before changing thresholds.
+Camera level at chest height, 2–3 m away, one person, whole body including ankles
+inside the centered 648x648 acquisition ROI (`x` 252..900 of the 1152x648 preview,
+full image height). If ankles are cut off, move back or adjust the camera height
+before changing thresholds.
 
 Power: 5 V on the barrel jack is required while the NNs run; the USB-C data link
 must stay attached for the whole session because the RVC2 stops its pipeline
@@ -227,17 +252,24 @@ without a host.
 
 `host/models/` and `host/custom_models/` are from
 [geaxgx/depthai_blazepose](https://github.com/geaxgx/depthai_blazepose)
-(MIT, see `host/LICENSE.depthai_blazepose.txt`): BlazePose pose-detection and
-full landmark blobs, plus the `DetectionBestCandidate` and `DivideBy255` shave
-blobs. `host/pipeline.py` and `host/manager_script.py` are derived from
+(MIT, see `host/LICENSE.depthai_blazepose.txt`): the BlazePose **lite** and
+**full** landmark blobs plus the `DivideBy255` shave blob. The pose-detection and
+`DetectionBestCandidate` blobs are no longer shipped — no detector runs.
+`host/pipeline.py` and `host/manager_script.py` are derived from
 `BlazeposeDepthaiEdge.py` and `template_manager_script.py` in the same
-repository; the pipeline differs only in its sink (`SPIOut` `pose` instead of
-`XLinkOut` `manager_out`) and the manager script packs the binary Pose record
+repository; the pipeline differs in running the landmark branch alone (fixed
+acquisition ROI, no detector), in its sink (`SPIOut` `pose` instead of
+`XLinkOut` `manager_out`), and the manager script packs the binary Pose record
 instead of `marshal`.
 
-If the message rate falls below ~10/s, swap in `pose_landmark_lite_sh4.blob`
-(copy it to `host/models/` and point `LANDMARK_MODEL_FULL` at it); the wire
-contract does not change.
+`full` is the default: on the 2026-12-13 hardware session the lite model counted
+no reps at all in four minutes, while full counted 6 and produced
+`TORSO_LEAN`/`ASYMMETRY` verdicts. Pose presence was low for both (lite ~30 %,
+full 17–30 % of records, gaps concentrated at the bottom of the squat), so treat
+`full` as the measured minimum and `lite` as an option for a faster device budget.
+`--model lite` keeps the same 33-landmark wire contract. The acquisition ROI and
+pacing can be tuned at run time with `--roi-size`, `--fps` and `--frame-height`
+instead of editing the pipeline.
 
 ## Tests
 

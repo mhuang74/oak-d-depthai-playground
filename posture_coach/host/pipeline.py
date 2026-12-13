@@ -1,9 +1,11 @@
-"""BlazePose edge pipeline with an SPI sink instead of the host queue.
+"""Landmark-only BlazePose edge pipeline with an SPI sink instead of the host queue.
 
-Copied from geaxgx/depthai_blazepose (MIT, see LICENSE.depthai_blazepose.txt)
-BlazeposeDepthaiEdge.create_pipeline(), with every XLinkOut removed: the
-manager script output 'host' feeds SPIOut stream 'pose', which the ESP32 polls.
-The host only uploads this pipeline; it is not part of the runtime.
+Derived from geaxgx/depthai_blazepose (MIT, see LICENSE.depthai_blazepose.txt)
+BlazeposeDepthaiEdge.create_pipeline(), with the pose-detection branch removed and
+every XLinkOut gone. With no detector, the manager script crops a fixed acquisition
+ROI (the centred square of the preview) and, while a body is visible, tracks it from
+the previous landmarks. The script output 'host' feeds SPIOut stream 'pose', which the
+ESP32 polls. The host only uploads this pipeline; it is not part of the runtime.
 """
 from math import gcd
 from pathlib import Path
@@ -13,24 +15,18 @@ import re
 import depthai as dai
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-POSE_DETECTION_MODEL = str(SCRIPT_DIR / "models/pose_detection_sh4.blob")
 LANDMARK_MODEL_FULL = str(SCRIPT_DIR / "models/pose_landmark_full_sh4.blob")
-DETECTION_POSTPROCESSING_MODEL = str(SCRIPT_DIR / "custom_models/DetectionBestCandidate_sh1.blob")
+LANDMARK_MODEL_LITE = str(SCRIPT_DIR / "models/pose_landmark_lite_sh4.blob")
+LANDMARK_MODELS = {"full": LANDMARK_MODEL_FULL, "lite": LANDMARK_MODEL_LITE}
 DIVIDE_BY_255_MODEL = str(SCRIPT_DIR / "custom_models/DivideBy255_sh1.blob")
 TEMPLATE_MANAGER_SCRIPT = str(SCRIPT_DIR / "manager_script.py")
 
 INTERNAL_FRAME_HEIGHT = 640
 INTERNAL_FPS = 20
-PD_SCORE_THRESH = 0.5
 LM_SCORE_THRESH = 0.7
 VISIBILITY_THRESHOLD = 0.5
 RECT_TRANSF_SCALE = 1.25
-FORCE_DETECTION = False
 
-CROP = False
-XYZ = False
-
-PD_INPUT_LENGTH = 224
 LM_INPUT_LENGTH = 256
 
 
@@ -69,43 +65,42 @@ def find_isp_scale_params(size, is_height=True):
     return candidate, size_candidates[candidate]
 
 
-def frame_geometry():
-    """(img_w, img_h, pad_h) of the square preview the manager script assumes."""
-    _, scale_nd = find_isp_scale_params(INTERNAL_FRAME_HEIGHT * 1920 / 1080, is_height=False)
+def frame_geometry(height=INTERNAL_FRAME_HEIGHT):
+    """(scale_nd, img_w, img_h, pad_h) of the square preview the manager script assumes."""
+    _, scale_nd = find_isp_scale_params(height * 1920 / 1080, is_height=False)
     img_h = int(round(1080 * scale_nd[0] / scale_nd[1]))
     img_w = int(round(1920 * scale_nd[0] / scale_nd[1]))
     pad_h = (img_w - img_h) // 2
     return scale_nd, img_w, img_h, pad_h
 
 
-def build_manager_script(scale_nd, img_w, img_h, pad_h):
+def build_manager_script(img_w, img_h, pad_h, roi_size):
     with open(TEMPLATE_MANAGER_SCRIPT, "r") as file:
         template = Template(file.read())
 
     code = template.substitute(
         _TRACE="#",
-        _pd_score_thresh=PD_SCORE_THRESH,
         _lm_score_thresh=LM_SCORE_THRESH,
-        _force_detection=FORCE_DETECTION,
         _pad_h=pad_h,
         _img_h=img_h,
-        _img_w=img_w,
         _frame_size=img_w,
-        _crop_w=0,
         _rect_transf_scale=RECT_TRANSF_SCALE,
-        _IF_XYZ='"""',
         _visibility_threshold=VISIBILITY_THRESHOLD,
+        _roi_center_x=0.5,
+        _roi_center_y=0.5,
+        _roi_size=roi_size,
     )
-    # Same clean-up as BlazeposeDepthaiEdge.build_manager_script: drop the
-    # triple-quoted xyz blocks, comments and empty lines.
-    code = re.sub(r'"{3}.*?"{3}', '', code, flags=re.DOTALL)
+    # Same clean-up as BlazeposeDepthaiEdge.build_manager_script: drop comments
+    # and empty lines.
     code = re.sub(r'#.*', '', code)
     code = re.sub(r'\n\s*\n', '\n', code)
     return code
 
 
-def build_pipeline():
-    scale_nd, img_w, img_h, pad_h = frame_geometry()
+def build_pipeline(model="full", fps=INTERNAL_FPS, frame_height=INTERNAL_FRAME_HEIGHT, roi_size=None):
+    scale_nd, img_w, img_h, pad_h = frame_geometry(frame_height)
+    if roi_size is None:
+        roi_size = img_h / img_w
 
     pipeline = dai.Pipeline()
     pipeline.setOpenVINOVersion(dai.OpenVINO.Version.VERSION_2021_4)
@@ -115,30 +110,11 @@ def build_pipeline():
     cam.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
     cam.setInterleaved(False)
     cam.setIspScale(scale_nd[0], scale_nd[1])
-    cam.setFps(INTERNAL_FPS)
-    cam.setVideoSize(img_w, img_h)
+    cam.setFps(fps)
     cam.setPreviewSize(img_w, img_h)
 
     manager_script = pipeline.create(dai.node.Script)
-    manager_script.setScript(build_manager_script(scale_nd, img_w, img_h, pad_h))
-
-    # Pose detection pre-processing and detection branch.
-    pre_pd_manip = pipeline.create(dai.node.ImageManip)
-    pre_pd_manip.setMaxOutputFrameSize(PD_INPUT_LENGTH * PD_INPUT_LENGTH * 3)
-    pre_pd_manip.setWaitForConfigInput(True)
-    pre_pd_manip.inputImage.setQueueSize(1)
-    pre_pd_manip.inputImage.setBlocking(False)
-    cam.preview.link(pre_pd_manip.inputImage)
-    manager_script.outputs['pre_pd_manip_cfg'].link(pre_pd_manip.inputConfig)
-
-    pd_nn = pipeline.create(dai.node.NeuralNetwork)
-    pd_nn.setBlobPath(POSE_DETECTION_MODEL)
-    pre_pd_manip.out.link(pd_nn.input)
-
-    post_pd_nn = pipeline.create(dai.node.NeuralNetwork)
-    post_pd_nn.setBlobPath(DETECTION_POSTPROCESSING_MODEL)
-    pd_nn.out.link(post_pd_nn.input)
-    post_pd_nn.out.link(manager_script.inputs['from_post_pd_nn'])
+    manager_script.setScript(build_manager_script(img_w, img_h, pad_h, roi_size))
 
     # Landmark branch.
     pre_lm_manip = pipeline.create(dai.node.ImageManip)
@@ -154,7 +130,7 @@ def build_pipeline():
     pre_lm_manip.out.link(divide_nn.input)
 
     lm_nn = pipeline.create(dai.node.NeuralNetwork)
-    lm_nn.setBlobPath(LANDMARK_MODEL_FULL)
+    lm_nn.setBlobPath(LANDMARK_MODELS[model])
     divide_nn.out.link(lm_nn.input)
     lm_nn.out.link(manager_script.inputs['from_lm_nn'])
 

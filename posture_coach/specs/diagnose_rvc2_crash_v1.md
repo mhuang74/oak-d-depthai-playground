@@ -2,6 +2,10 @@
 
 Slug: `rvc2-panic-diagnosis`
 
+Superseded for the production graph by
+[ADR 0002](../docs/adr/0002-landmark-only-fixed-roi.md); kept as the 2026-12-13 diagnosis
+record.
+
 ## Context
 
 The host-connected posture coach works end to end except that the RVC2 panics 20–35 s into

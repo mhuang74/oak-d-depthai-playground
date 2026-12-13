@@ -1,16 +1,19 @@
 # Posture coach — handover
 
-Status: **runner and supervision are code complete and verified on the board; flashed
-firmware serves `/state`; the pose pipeline still panics in the RVC2 firmware
-(`RTEMS_FATAL_SOURCE_ASSERT` + `INVALID_HEAP_FREE` on the MSS CPU) when the full
-camera + detector + landmark + Script graph runs, so squat behaviour with a person is
-not verified.** The 2026-12-13 bisect ran every host-side variant and depthai
-2.30/2.32/2.33/2.34; the camera, detector and landmark branches alone survive (the
-FP16 variant cannot run), the combined graph crashes. Bootloader
-0.0.15 was flashed to 0.0.29 with user approval and the panic persists. Hostless
-operation was dropped by user decision on 2026-12-13: the coach runs with the host
-connected. Written 2026-12-13 by the agents that executed the build plan and the
-diagnosis; the project and diagnosis are committed with this report.
+Status: **the production pose graph is landmark-only now
+([ADR 0002](../docs/adr/0002-landmark-only-fixed-roi.md)) and streams without the RVC2 panic:
+640 s on the lite model and 831 s on the full model, no `link lost:`, no `has crashed`, zero
+new crash dumps, ~20.4 Pose records/s. Squat behaviour is partially verified: reps count
+(6), and `TORSO_LEAN` and `ASYMMETRY` fire, but every counted rep reports `SHALLOW`
+because the landmark stream is only 17–30 % continuous and the gaps fall in
+`DESCENDING`/`BOTTOM`.** The panic history below — the combined camera + detector +
+landmark + Script graph dumping `RTEMS_FATAL_SOURCE_ASSERT` +
+`INVALID_HEAP_FREE` on the MSS CPU (19 dumps, depthai 2.30/2.32/2.33/2.34, bootloader
+0.0.15 and 0.0.29), with camera-only, detector-only and landmark-only branches each
+surviving 300 s — is what led to ADR 0002 and is kept intact as the diagnosis record.
+Hostless operation was dropped by user decision on 2026-12-13: the coach runs with the
+host connected. First written 2026-12-13 by the agents that executed the build plan and
+the diagnosis; updated the same day by the agent that executed the landmark-only plan.
 
 Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 [`../docs/adr/0001-host-connected-squat-coach.md`](../docs/adr/0001-host-connected-squat-coach.md).
@@ -32,7 +35,7 @@ Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 | Status page + `/state` over WiFi/mDNS | done, verified |
 | Pose records over SPI to the ESP32 | done, verified — both `count=0` (24 B) and `count=33` (816 B) captured |
 | Link-loss recovery (runner reopens after the RVC2 drops) | verified — 11 reopen cycles observed live |
-| Squat behaviour with a person | **not verified** — needs a stable pipeline, see blocker |
+| Squat behaviour with a person | **partially verified** — 6 reps counted, `TORSO_LEAN`/`ASYMMETRY` fire; deep reps report `SHALLOW` because pose continuity is 17–30 % — see "The landmark-only graph" |
 | Hostless proof (host exits / USB-C removed) | dropped by user decision — see "The host must hold the link" |
 
 ## Files
@@ -41,14 +44,15 @@ Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 posture_coach/
   CMakeLists.txt  sdkconfig.defaults  .gitignore
   docs/adr/0001-host-connected-squat-coach.md
+  docs/adr/0002-landmark-only-fixed-roi.md
   main/  CMakeLists.txt Kconfig.projbuild idf_component.yml
          app_main.cpp pose_record.{h,cpp} squat_engine.{h,cpp}
          squat_state.{h,cpp} http_status.{h,cpp} wifi_link.{h,cpp}
   components/depthai-spi-api/        # verbatim copy
   host/  pipeline.py manager_script.py main.py runner.py requirements.txt
          tests/test_runner.py
-         models/pose_detection_sh4.blob models/pose_landmark_full_sh4.blob
-         custom_models/{DetectionBestCandidate,DivideBy255}_sh1.blob
+         models/pose_landmark_full_sh4.blob models/pose_landmark_lite_sh4.blob
+         custom_models/DivideBy255_sh1.blob
          LICENSE.depthai_blazepose.txt
   test/  test_squat.cpp  test_pose_record.cpp
   reports/handover.md                # this file
@@ -334,6 +338,135 @@ is supported by the ladder, so `pipeline.py` and the graph are unchanged. Squat
 verification remains blocked; the next lever is an upstream firmware fix (19 dumps are
 in `host/.cache/depthai/crashdumps/`).
 
+## The landmark-only graph (second session, 2026-12-13)
+
+The production graph is now the landmark branch alone (ADR 0002): ColorCamera →
+ImageManip (+`DivideBy255`) → landmark NN → Script → SPIOut, exactly six nodes, no
+detector, no XLinkOut, no host queue. The Script node crops a fixed centered acquisition
+ROI, tracks the body from the previous landmarks, keeps the last good crop for 40 frames
+across a loss, and only then widens back to the acquisition square. `host/models/pose_detection_sh4.blob`
+and `host/custom_models/DetectionBestCandidate_sh1.blob` were deleted;
+`host/models/pose_landmark_lite_sh4.blob` (7 551 424 B, blob hash
+`5c4bd5ca93c099bc65f9a12b1317551496f0df0f`) was added. `host/main.py` gained
+`--model`/`--fps`/`--frame-height`/`--roi-size`. The ESP32 firmware and the 816-byte Pose
+record are unchanged.
+
+### Offline checks
+
+```
+frame_geometry()      -> ((3, 5), 1152, 648, 252)
+frame_geometry(360)   -> ((1, 3), 640, 360, 140)
+build_pipeline() nodes -> ['ColorCamera', 'ImageManip', 'NeuralNetwork', 'NeuralNetwork', 'SPIOut', 'Script']
+build_pipeline(model="full") nodes -> same six
+build_manager_script(1152, 648, 252, 0.5625) -> 122 lines, compiles, no `${`, no detector symbols
+```
+
+`ok: 29 squat checks`, `ok: 26 pose record checks`, and 3 runner tests still pass.
+
+### Stability: the panic is gone
+
+Every run held one `dai.Device` and ended with `docker stop oak-posture` (`stopped`
+logged, `Device closed`); the crash-dump directory stayed at **19** directories throughout,
+and no run logged `link lost:`, `has crashed` or `[fatal]`.
+
+| Run | Graph | Runtime | Records | Dumps |
+| --- | --- | --- | --- | --- |
+| 1 | `model lite fps 20 roi 0.5625` | 640 s alive | `msgs` +102 per 5 s (~20.4/s), `last_age_ms` < 50 | 19 → 19 |
+| 2 | `model full fps 20 roi 0.75` | 831 s alive | same rate | 19 → 19 |
+| 3+ | continued squat attempts, same graph | 265–867 s each | same rate | 19 → 19 |
+
+First run log (`/tmp/posture-minimal.log`):
+
+```
+preview 1152x648 isp 3/5 pad_h 252 model lite fps 20 roi 0.5625
+holding the device open; Ctrl-C or docker stop oak-posture to end
+connecting...
+Connected: DM1098OAKD_WIFI | USB UsbSpeed.HIGH | 14442C1021A85BD700
+alive 5 s ... alive 300 s ... alive 640 s
+stopped
+```
+
+UART during that run: `pose 500: 24 bytes magic=314D4F50 count=0 lm=0.01`,
+`pose 700: 816 bytes magic=314D4F50 count=33 lm=0.95` — the wire contract is unchanged and
+landmark records flow.
+
+### Squat behaviour: partial
+
+With a person framed, `/state` reached `STANDING` (`conf` 0.51–0.79, non-zero `lms`),
+`DESCENDING`, `BOTTOM` (knee 40–94°) and `ASCENDING`, and the rep ring recorded six reps:
+
+| Rep | knee (min) | torso (max) | asym (max) | faults |
+| --- | --- | --- | --- | --- |
+| 1 | 133.1 | 14.2 | 77.1 | `SHALLOW`, `ASYMMETRY` |
+| 2 | 149.7 | 30.8 | 0.0 | `SHALLOW`, `TORSO_LEAN` |
+| 3 | 142.4 | 13.5 | 45.4 | `SHALLOW`, `ASYMMETRY` |
+| 4 | 130.1 | 26.5 | 0.0 | `SHALLOW` |
+| 5 | 132.9 | 32.4 | 58.8 | `SHALLOW`, `TORSO_LEAN`, `ASYMMETRY` |
+| 6 | 149.0 | 31.6 | 0.0 | `SHALLOW`, `TORSO_LEAN` |
+
+So rep counting, `TORSO_LEAN` (> 30°) and `ASYMMETRY` (> 15°) are verified on hardware.
+The **deep-rep check is not**: every rep's recorded minimum knee is 130–150° although the
+stream does contain knees down to 40°, and no rep was reported clean. Cause, measured from
+4 Hz `/state` sampling:
+
+- only **17–30 %** of records carried a pose; good stretches reached 60 s, gaps had a
+  median of 1.7–2.2 s (all figures from the 4 Hz `/state` sampler log, one writer, no
+  duplicate timestamps; the rep table above is read from the ESP32's own rep ring, not
+  from the sampler);
+- the `body_visible` gate can be passed on shoulders alone: one observed record had
+  shoulders and hips at visibility ~1.0 clustered at `(0.66, 0.44)` with knees 0.42–0.47
+  and ankles 0.01–0.05, so a degenerate box still moved the ROI and `hold_last` then kept
+  it for 2 s;
+- 46 of 48 gaps started in `DESCENDING` (32) or `BOTTOM` (14) — the landmark model drops
+  the body at the bottom of the squat, and a rep whose bottom falls in a gap is credited
+  with the shallowest knee that *was* seen.
+
+Acquisition was also person-dependent in this room: the default 648x648 square returned
+no pose for 45 s with the person standing where the wider crop had found them minutes
+earlier, and the last 0.75 run returned no pose for 30 s as well — once the subject left,
+neither ROI acquired anything. The 0.5625-versus-0.75 comparison is therefore confounded
+and is not recorded as a framing verdict; the measured fact is the body position above.
+
+Diagnostics run, in order: lite model (no rep in 4 min) → full model + `roi 0.75` (reps
+count) → hold the last good ROI for 40 frames instead of resetting on every loss (no change
+in continuity: 17 % vs 23–30 %) → pin the crop to the acquisition ROI with tracking
+disabled (0 % pose in 100 s, so tracking is what makes acquisition work; the diagnostic was
+removed). The default 648x648 acquisition square did **not** acquire this subject — its body
+sat at `x` 0.63–0.86 of the frame, partly outside the square — while `--roi-size 0.75` did;
+`roi` is the documented knob for that, and no squat threshold was touched.
+
+### Deviations in this session
+
+1. **Two runs were cut short by tool deadlines** (133 s and 135 s of device time). Each
+   ended through `docker stop` → `stopped`, not through a crash; the runs were repeated
+   without a deadline and reached 640 s and 831 s.
+2. **`--roi-size 0.75` was needed for acquisition** in this room. The default square is
+   correct per the documented placement, but the subject stood right of center; the wider
+   crop also stretches the acquisition crop to 864x648 → 256x256 (1.33 aspect), which is
+   why it is not the default.
+3. **The UART capture reset the ESP32 again** (deviation 16 of the first session): the
+   banner, `pose 1:` and `msgs 3` appear after a capture, so `msgs`/`reps` counters restart.
+   All record-shape evidence above was read after that reset.
+4. **Hold-last recovery and the `full` default were added after an explicit user decision**
+   on 2026-12-13 (a two-question form: `hold_last` recovery, `full` default). The plan's
+   literal behaviour was `reset_roi()` on every loss and a lite default; the measured
+   result (lite: 0 reps in 4 min) is why the default changed.
+5. **`oak-3d` (3d_wireframe's container) was stopped** to free the USB device and was not
+   restarted; recreate it from
+   [`../../3d_wireframe/README.md`](../../3d_wireframe/README.md).
+
+### Environment state after this session
+
+- Runner stopped (`docker stop oak-posture`), log ends `stopped`; `docker ps --filter
+  name=oak` is empty.
+- `/state` still answers from the ESP32 with the stale path: `msgs` 33 566,
+  `last_age_ms` 2 688, `state` `NO_POSE`, `reps` 6.
+- Crash dumps still 19 (`host/.cache/depthai/crashdumps/`, gitignored).
+- Captured artifacts under `/tmp`: `posture-minimal.log`, `posture-full.log`,
+  `posture-cont.log`, `posture-notrack.log`, `posture-final.log`, `posture-75b.log`,
+  `uart-minimal.log`, `state-squat.jsonl`, `state-notrack.jsonl`,
+  `state-before-teardown.json`. Delete freely.
+
 ## Deviations from the approved plan
 
 1. **Managed components.** ESP-IDF 6.1.1 ships no `mdns` or `json`; both come
@@ -414,26 +547,23 @@ in `host/.cache/depthai/crashdumps/`).
 
 ## Next steps, in order
 
-1. **The RVC2 panic is still open.** The 2026-12-13 ladder exhausted host-side changes
-   (sink, dangling video output, marshal packing, 10 fps) and depthai
-   2.30/2.32/2.33/2.34; camera, detector and landmark branches alone each survive
-   300 s, the combined graph panics. Bootloader 0.0.15 → 0.0.29 did not change it.
-   Report the 19 dumps to Luxonis with the matrix above; a host-side graph change is
-   not supported by the evidence. Squat verification stays blocked until a firmware
-   fix exists.
-2. **Squat behaviour** (needs a person, camera level at chest height, 2–3 m away, whole
-   body including ankles in the square frame, one person), once the pipeline is stable:
-   - stand in frame: `state` `STANDING`, `conf` > 0.5, non-zero `lms`; the UART keeps
-     printing `pose N: 816 bytes magic=314D4F50 count=33 lm=0.9x`;
-   - three full squats to knee ≤ 100°: `reps` 3, `faults: []`, `events` length 3;
-   - one shallow rep (stop above 100°): `faults: ["SHALLOW"]`, `reps` +1;
-   - one rep leaning > 30°: `["TORSO_LEAN"]`;
-   - one rep with > 15° left/right knee difference: `["ASYMMETRY"]`.
-   Save each `/state` snapshot. If `state` stays `NO_POSE` with a person in frame, check
-   whether `lms` visibilities are non-zero: this session saw `count=33` records whose
-   landmarks were all zero, so `lms` visibilities are the field to read first — `0.00`
-   with a person in frame would mean the landmark branch is packing unusable points,
-   not that the person is too far.
+1. **The combined graph's panic is bypassed, not fixed.** ADR 0002 removed the detector
+   branch; the landmark-only graph has now run 640 s and 831 s with zero new dumps. The
+   19 dumps still describe a real firmware bug in the combined graph and are worth
+   reporting to Luxonis, but no production work depends on it — restoring the detector is
+   a revert of ADR 0002.
+2. **Pose continuity is the open squat problem.** Verified: `STANDING` with `conf`
+   0.51–0.79, rep counting (6), `TORSO_LEAN` (torso 30.8–32.4°), `ASYMMETRY` (asym
+   45–77°). Not verified: a clean deep rep — the stream carries a pose in only 17–30 % of
+   records and the gaps sit in `DESCENDING`/`BOTTOM`, so reps are credited the shallowest
+   knee that was seen and every rep was reported `SHALLOW` (recorded minima 130–150°).
+   Levers, in the order they look cheapest: acquire with the documented centered square
+   (the subject sat at `x` 0.63–0.86 here) before judging the model; then tighten
+   `body_visible` to demand lower-body evidence (both hips plus one knee) so shoulder-only
+   hallucinations cannot move the ROI; then a re-acquisition that does not depend on a
+   detector (a periodic center-crop retry inside the hold window, or a tiny detector run
+   only on loss); then model/pacing changes. Do not change squat thresholds — the
+   thresholds are not what failed.
 3. **Controlled link-loss test (5e)** if wanted beyond this session's 11 involuntary
    losses: with the barrel jack connected, unplug USB-C for ~4 s and replug; expect
    `link lost: ...`, `reconnecting in 3 s`, a new `Connected:` line, then growing `msgs`.
