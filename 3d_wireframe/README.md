@@ -20,8 +20,10 @@ This project does **not** use the ESP32 or the SPI firmware. `jpeg_webserver/` a
 - The pipeline is uploaded at runtime; without a live host process there are no depth
   frames, so the page shows an error state and the wireframe stops. The host must stay up.
 - Stereo is `CAM_B`/`CAM_C`, RGB is `CAM_A`; depth is aligned to `CAM_A` and scaled to
-  640x360. If `getConnectedCameras()` reports another pair, change the sockets in
-  `host/pipeline.py` — `hello`/`/healthz` already report the connected list.
+  640x360. The color camera runs at 1080p with an ISP 1/3 scale, so the 640x360 video,
+  MJPEG preview, and RGB grid all cover the full `CAM_A` field of view. If
+  `getConnectedCameras()` reports another pair, change the sockets in `host/pipeline.py` —
+  `hello`/`/healthz` already report the connected list.
 
 ## Run with Docker
 
@@ -67,9 +69,12 @@ Python 3.12, which the wheel supports.
 - The header switch enables/disables wireframe packets for **this** page only. A second
   tab keeps its own enabled state.
 - `Controls` collapses the right panel; `Fullscreen` fills the viewport.
-- Color preview is the live MJPEG color preview from the host, independent of the
-  wireframe. `Show previews` off stops the `/preview.mjpg` request and freezes the depth
-  thumbnail.
+- Wireframe links are always colored by metric depth, using the same `Min depth`/`Max
+  depth` mapping as the depth thumbnail (cold = far, warm = near). View depth only decides
+  painter order. The link color comes from the depth stream, never from the color camera.
+- Color preview is the live MJPEG color preview from the host at the full `CAM_A` field of
+  view, independent of the wireframe. `Show previews` off stops the `/preview.mjpg` request
+  and freezes the depth thumbnail.
 - `Save PNG` downloads the current canvas; `Export PLY` downloads the current valid
   wireframe vertices as an ASCII PLY in camera coordinates (metres, X right, Y down,
   Z forward) with source RGB.
@@ -81,7 +86,6 @@ Python 3.12, which the wheel supports.
 | Control | Default | Range / values |
 | --- | --- | --- |
 | Enabled | `true` | on/off |
-| Color mode | `depth` | `depth`, `rgb` |
 | Colormap | `turbo` | `turbo`, `viridis`, `gray` |
 | Line width | `1.0` | 0.25–4, step 0.25 |
 | Line alpha | `0.85` | 0.1–1, step 0.05 |

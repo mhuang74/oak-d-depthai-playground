@@ -108,7 +108,9 @@ _Avoid_: mesh grid, point lattice, heightmap
 
 **Wireframe**:
 Valid vertices from the vertex grid joined by right/down links that survive the
-discontinuity and maximum-link-length filters.
+discontinuity and maximum-link-length filters. Links are colored by metric depth on the
+`Min depth`/`Max depth` scale — the same mapping as the depth preview — while orbit-camera
+depth only orders the paint.
 _Avoid_: mesh, point cloud, surface
 
 **Wireframe packet**:
@@ -118,8 +120,14 @@ _Avoid_: frame, payload, message
 
 **Color preview**:
 The host's MJPEG color preview of the RGB camera, served on `/preview.mjpg` and
-independent of the wireframe.
+independent of the wireframe. It is the full `CAM_A` field of view at 640x360, not a
+different camera or a crop.
 _Avoid_: feed, stream, video
+
+**Depth preview**:
+The page's 160x90 turbo thumbnail of the current depth grid, colored on the same metric
+`Min depth`/`Max depth` scale as the wireframe.
+_Avoid_: depth map view, heatmap, depth canvas
 
 **Enabled**:
 A page's subscription to wireframe packets. Each page toggles it independently; the host

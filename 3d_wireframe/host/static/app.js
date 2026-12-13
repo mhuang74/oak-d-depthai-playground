@@ -14,7 +14,6 @@ const INVALID_ALPHA = 0.55;
 
 const DEFAULTS = {
   enabled: true,
-  colorMode: "depth",
   colormap: "turbo",
   lineWidth: 1.0,
   lineAlpha: 0.85,
@@ -39,7 +38,6 @@ const DEFAULTS = {
 };
 
 const ENUMS = {
-  colorMode: ["depth", "rgb"],
   colormap: ["turbo", "viridis", "gray"],
   median: ["MEDIAN_OFF", "KERNEL_3x3", "KERNEL_5x5", "KERNEL_7x7"],
 };
@@ -470,9 +468,6 @@ function rebuildGeometry() {
   const la = [];
   const lb = [];
   const lz = [];
-  const lr = [];
-  const lg = [];
-  const lblue = [];
   const maxDiscontinuity = params.discontinuity;
   const maxLinkLength = params.maxLink;
   const addLink = (i0, i1) => {
@@ -490,9 +485,6 @@ function rebuildGeometry() {
     la.push(i0);
     lb.push(i1);
     lz.push((az + bz) / 2);
-    lr.push((colors[i0 * 3] + colors[i1 * 3]) >> 1);
-    lg.push((colors[i0 * 3 + 1] + colors[i1 * 3 + 1]) >> 1);
-    lblue.push((colors[i0 * 3 + 2] + colors[i1 * 3 + 2]) >> 1);
   };
   for (let j = 0; j < rows; j += 1) {
     for (let i = 0; i < cols; i += 1) {
@@ -537,9 +529,6 @@ function rebuildGeometry() {
       a: Int32Array.from(la),
       b: Int32Array.from(lb),
       z: Float32Array.from(lz),
-      r: Uint8Array.from(lr),
-      g: Uint8Array.from(lg),
-      b2: Uint8Array.from(lblue),
     },
     mean,
     medianZ,
@@ -694,54 +683,35 @@ function draw() {
   ctx.lineCap = "round";
   ctx.globalAlpha = params.lineAlpha;
 
-  if (params.colorMode === "rgb") {
-    const depthBuckets = Array.from({ length: 16 }, () => new Map());
-    for (let l = 0; l < linkCount; l += 1) {
-      const a = links.a[l];
-      const b = links.b[l];
-      if (!visible[a] || !visible[b]) continue;
-      const zAvg = (zc[a] + zc[b]) / 2;
-      const db = clamp(Math.floor(((zAvg - zmin) / zspan) * 16), 0, 15);
-      const qr = Math.min(3, links.r[l] >> 6) * 85;
-      const qg = Math.min(3, links.g[l] >> 6) * 85;
-      const qb = Math.min(3, links.b2[l] >> 6) * 85;
-      const key = (qr << 16) | (qg << 8) | qb;
-      let entry = depthBuckets[db].get(key);
-      if (!entry) {
-        entry = { color: "rgb(" + qr + "," + qg + "," + qb + ")", links: [] };
-        depthBuckets[db].set(key, entry);
-      }
-      entry.links.push(l);
+  // Two independent keys: view depth orders the paint (farthest first), metric
+  // depth picks the color, so the wireframe matches drawDepthThumb().
+  const buckets = Array.from({ length: 32 }, () => null);
+  for (let l = 0; l < linkCount; l += 1) {
+    const a = links.a[l];
+    const b = links.b[l];
+    if (!visible[a] || !visible[b]) continue;
+    const vb = clamp(Math.floor((((zc[a] + zc[b]) / 2 - zmin) / zspan) * 32), 0, 31);
+    const cb = clamp(Math.floor(((links.z[l] - zmin) / zspan) * 32), 0, 31);
+    let group = buckets[vb];
+    if (!group) {
+      group = new Map();
+      buckets[vb] = group;
     }
-    for (let db = 15; db >= 0; db -= 1) {
-      for (const entry of depthBuckets[db].values()) {
-        ctx.strokeStyle = entry.color;
-        ctx.beginPath();
-        for (const l of entry.links) {
-          const a = links.a[l];
-          const b = links.b[l];
-          ctx.moveTo(sx[a], sy2[a]);
-          ctx.lineTo(sx[b], sy2[b]);
-        }
-        ctx.stroke();
-      }
+    let list = group.get(cb);
+    if (!list) {
+      list = [];
+      group.set(cb, list);
     }
-  } else {
-    const buckets = Array.from({ length: 32 }, () => []);
-    for (let l = 0; l < linkCount; l += 1) {
-      const a = links.a[l];
-      const b = links.b[l];
-      if (!visible[a] || !visible[b]) continue;
-      const zAvg = (zc[a] + zc[b]) / 2;
-      const bucket = clamp(Math.floor(((zAvg - zmin) / zspan) * 32), 0, 31);
-      buckets[bucket].push(l);
-    }
-    for (let bucket = 31; bucket >= 0; bucket -= 1) {
-      if (!buckets[bucket].length) continue;
-      const t = 1 - clamp01((zmin + ((bucket + 0.5) / 32) * zspan - zmin) / zspan);
+    list.push(l);
+  }
+  for (let vb = 31; vb >= 0; vb -= 1) {
+    const group = buckets[vb];
+    if (!group) continue;
+    for (const [cb, list] of group) {
+      const t = 1 - (cb + 0.5) / 32;
       ctx.strokeStyle = colormapCss(params.colormap, t);
       ctx.beginPath();
-      for (const l of buckets[bucket]) {
+      for (const l of list) {
         const a = links.a[l];
         const b = links.b[l];
         ctx.moveTo(sx[a], sy2[a]);
@@ -759,43 +729,29 @@ function drawPoints(geo, sx, sy2, zc, visible, count, zmin, zspan) {
   const size = clamp(params.pointSize, 1, 4);
   const half = size / 2;
   ctx.globalAlpha = 1;
-  ctx.fillStyle = "#ffffff";
-  if (params.colorMode === "rgb") {
-    const depthBuckets = Array.from({ length: 16 }, () => new Map());
-    for (let idx = 0; idx < count; idx += 1) {
-      if (!visible[idx]) continue;
-      const db = clamp(Math.floor(((zc[idx] - zmin) / zspan) * 16), 0, 15);
-      const qr = Math.min(3, geo.colors[idx * 3] >> 6) * 85;
-      const qg = Math.min(3, geo.colors[idx * 3 + 1] >> 6) * 85;
-      const qb = Math.min(3, geo.colors[idx * 3 + 2] >> 6) * 85;
-      const key = (qr << 16) | (qg << 8) | qb;
-      let entry = depthBuckets[db].get(key);
-      if (!entry) {
-        entry = { color: "rgb(" + qr + "," + qg + "," + qb + ")", points: [] };
-        depthBuckets[db].set(key, entry);
-      }
-      entry.points.push(idx);
+  const buckets = Array.from({ length: 32 }, () => null);
+  for (let idx = 0; idx < count; idx += 1) {
+    if (!visible[idx]) continue;
+    const vb = clamp(Math.floor(((zc[idx] - zmin) / zspan) * 32), 0, 31);
+    const cb = clamp(Math.floor((((geo.zmm[idx] / 1000) - zmin) / zspan) * 32), 0, 31);
+    let group = buckets[vb];
+    if (!group) {
+      group = new Map();
+      buckets[vb] = group;
     }
-    for (let db = 15; db >= 0; db -= 1) {
-      for (const entry of depthBuckets[db].values()) {
-        ctx.fillStyle = entry.color;
-        for (const idx of entry.points) {
-          ctx.fillRect(sx[idx] - half, sy2[idx] - half, size, size);
-        }
-      }
+    let list = group.get(cb);
+    if (!list) {
+      list = [];
+      group.set(cb, list);
     }
-  } else {
-    const buckets = Array.from({ length: 32 }, () => []);
-    for (let idx = 0; idx < count; idx += 1) {
-      if (!visible[idx]) continue;
-      const bucket = clamp(Math.floor(((zc[idx] - zmin) / zspan) * 32), 0, 31);
-      buckets[bucket].push(idx);
-    }
-    for (let bucket = 31; bucket >= 0; bucket -= 1) {
-      if (!buckets[bucket].length) continue;
-      const t = 1 - clamp01(((bucket + 0.5) / 32));
-      ctx.fillStyle = colormapCss(params.colormap, t);
-      for (const idx of buckets[bucket]) {
+    list.push(idx);
+  }
+  for (let vb = 31; vb >= 0; vb -= 1) {
+    const group = buckets[vb];
+    if (!group) continue;
+    for (const [cb, list] of group) {
+      ctx.fillStyle = colormapCss(params.colormap, 1 - (cb + 0.5) / 32);
+      for (const idx of list) {
         ctx.fillRect(sx[idx] - half, sy2[idx] - half, size, size);
       }
     }

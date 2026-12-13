@@ -26,6 +26,9 @@ def build_pipeline(fps: int = 15) -> PipelineBundle:
     cam.setBoardSocket(dai.CameraBoardSocket.CAM_A)
     cam.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
     cam.setVideoSize(SRC_W, SRC_H)
+    # setVideoSize is a crop window on RVC2; without an ISP scale a 640x360 video out of
+    # 1080p is a 3x telephoto crop. 1/3 makes video/preview/RGB a full-CAM_A-FOV downscale.
+    cam.setIspScale(1, 3)
     cam.setFps(fps)
 
     left = p.create(dai.node.MonoCamera)
