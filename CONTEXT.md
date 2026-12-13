@@ -130,3 +130,37 @@ _Avoid_: active, streaming, subscribed
 The runtime `StereoDepthConfig` applied on the device: confidence threshold, median
 filter, and speckle filter. It is global and shared by every page.
 _Avoid_: stereo settings, depth tuning, params
+
+## Squat coach
+
+**Runner**:
+The host process that opens the RVC2, uploads the pose pipeline and holds the USB link for
+the whole session, reopening the device after a link loss.
+_Avoid_: uploader, client, server
+
+**Pose record**:
+The compact landmark message the RVC2 sends over SPI to the ESP32: image landmarks with
+visibility plus hip-centred world landmarks in metres.
+_Avoid_: keypoint packet, landmark frame
+
+**Pose stream**:
+The SPI stream named `pose` that carries Pose records.
+_Avoid_: pose channel, landmark stream
+
+**Squat state**:
+The current squat phase: `NO_POSE`, `STANDING`, `DESCENDING`, `BOTTOM`, or `ASCENDING`.
+_Avoid_: pose, phase, mode
+
+**Rep**:
+One completed descent below the standing threshold and return to standing; a shallow rep is
+still counted and carries the `SHALLOW` fault.
+_Avoid_: repetition, count
+
+**Fault**:
+A coaching flaw attached to a completed rep: `SHALLOW`, `TORSO_LEAN`, or `ASYMMETRY`.
+_Avoid_: error, warning
+
+**Status page**:
+The ESP32-hosted page and `/state` JSON reporting the current squat state, angles, rep
+count, faults, event log, and link health.
+_Avoid_: dashboard, UI

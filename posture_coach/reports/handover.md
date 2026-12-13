@@ -54,8 +54,8 @@ posture_coach/
   reports/handover.md                # this file
 ```
 
-Root files touched: `CONTEXT.md` (`## Squat coach`: `Runner` entry replaced the
-`Hostless pipeline` entry, `Uploader` removed), `AGENTS.md` (one sentence naming
+Root files touched: `CONTEXT.md` (new `## Squat coach` section: Runner, Pose record,
+Pose stream, Squat state, Rep, Fault, Status page), `AGENTS.md` (one sentence naming
 `posture_coach/` as the host-connected third project).
 
 The `posture_coach/`-local files excluded by `.gitignore` are `build/`, `sdkconfig`,

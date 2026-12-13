@@ -3,8 +3,11 @@
 ESP-IDF projects for one physical board: an ESP32-WROOM wired over SPI to an attached
 OAK-D-IoT-40. Unless a project directory prefixes them, paths and commands are relative to
 `jpeg_webserver/`, the reference project; `hello_world/` is a second project on the same
-board. Doc links resolve from this file. The board is real hardware — every claim that
-frames arrive must come from a captured UART log.
+board. `posture_coach/` is a third project on the same board: a host-connected squat coach
+whose runner holds the RVC2 USB link
+(see [posture_coach/README.md](posture_coach/README.md)). Doc links resolve from this file.
+The board is real hardware — every claim that frames arrive must come from a captured UART
+log.
 
 Device: ESP32-WROOM behind the CP2102N on `/dev/ttyUSB0`; OAK-D-IoT-40 RVC2. MAC, RVC2
 serial, and USB IDs: [jpeg_webserver/README.md](jpeg_webserver/README.md).
