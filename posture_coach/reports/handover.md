@@ -3,10 +3,18 @@
 Status: **the production pose graph is landmark-only now
 ([ADR 0002](../docs/adr/0002-landmark-only-fixed-roi.md)) and streams without the RVC2 panic:
 640 s on the lite model and 831 s on the full model, no `link lost:`, no `has crashed`, zero
-new crash dumps, ~20.4 Pose records/s. Squat behaviour is partially verified: reps count
-(6), and `TORSO_LEAN` and `ASYMMETRY` fire, but every counted rep reports `SHALLOW`
-because the landmark stream is only 17–30 % continuous and the gaps fall in
-`DESCENDING`/`BOTTOM`.** The panic history below — the combined camera + detector +
+new crash dumps, ~20.4 Pose records/s. Squat behaviour was partially verified in the
+first session: reps count (6), and `TORSO_LEAN` and `ASYMMETRY` fire, but every counted
+rep reports `SHALLOW` because the landmark stream is only 17–30 % continuous and the gaps
+fall in `DESCENDING`/`BOTTOM`. A second hardware session on 2026-12-13, after the
+`body_visible`/recovery change, re-passed the stability gate (`alive 300 s`, no new dump,
+~19.3 records/s) but could not re-verify squat behaviour: the ESP32's ankle-visibility
+gate (0.5) and its 3D world-landmark standing knee (140–156° measured against a 160°
+threshold) rejected the records even though the image landmarks tracked a full squat
+cleanly (knee 93.9°–176.7°), so `reps` stayed at 7. Neither limit is new: the first
+session's rep ring already recorded minima of 130–150° while the stream carried 40°, and
+the gate change touches only which crop the *host* tracks, not the ESP32's angle source. Details in "Re-verification
+2026-12-13".** The panic history below — the combined camera + detector +
 landmark + Script graph dumping `RTEMS_FATAL_SOURCE_ASSERT` +
 `INVALID_HEAP_FREE` on the MSS CPU (19 dumps, depthai 2.30/2.32/2.33/2.34, bootloader
 0.0.15 and 0.0.29), with camera-only, detector-only and landmark-only branches each
@@ -35,7 +43,7 @@ Read first: [`../README.md`](../README.md) (build/flash/run/runbook),
 | Status page + `/state` over WiFi/mDNS | done, verified |
 | Pose records over SPI to the ESP32 | done, verified — both `count=0` (24 B) and `count=33` (816 B) captured |
 | Link-loss recovery (runner reopens after the RVC2 drops) | verified — 11 reopen cycles observed live |
-| Squat behaviour with a person | **partially verified** — 6 reps counted, `TORSO_LEAN`/`ASYMMETRY` fire; deep reps report `SHALLOW` because pose continuity is 17–30 % — see "The landmark-only graph" |
+| Squat behaviour with a person | **partially verified, not re-verified after the gate change** — 6 reps counted with `TORSO_LEAN`/`ASYMMETRY` (first session); the second session's records were rejected by the ankle-visibility gate and the world-knee standing threshold — see "Re-verification 2026-12-13" |
 | Hostless proof (host exits / USB-C removed) | dropped by user decision — see "The host must hold the link" |
 
 ## Files
@@ -390,6 +398,42 @@ UART during that run: `pose 500: 24 bytes magic=314D4F50 count=0 lm=0.01`,
 `pose 700: 816 bytes magic=314D4F50 count=33 lm=0.95` — the wire contract is unchanged and
 landmark records flow.
 
+### Re-verification 2026-12-13 (after the gate/recovery change)
+
+Production runner, committed tree (`model full fps 20 roi 0.5625`, the shipped default):
+
+- `alive 300 s` with no `link lost:`, no `has crashed`, no `[fatal]`; crash-dump count
+  **19 before and 19 after**; UART `pose N` advanced 4100 → 9900 in the 300 s window
+  (≈19.3 records/s) with `magic=314D4F50`.
+- `/state` 5 s apart: `msgs` 4141 → 4243 → 4344 → 4446 (20.4/s), `last_age_ms` 2–40 after
+  streaming started (the first sample caught the pre-run stale value).
+- `errors` crept 4 → 19 over roughly 16 000 records (≈0.1 %, one rejected record per
+  ~700). A rejected commit is a parse failure (magic/version/count/length) or an
+  interrupted reassembly, so this is the pre-existing SPI link, not the new graph.
+
+Squat checks with a person, three sessions' worth of framing attempts:
+
+- The landmark stream itself is correct. From `/state` `lms` sampled at ~8 Hz during three
+  slow squats, the image-space knee angle (hip–knee–ankle from the wire landmarks) spans
+  **93.9° at depth to 176.7° standing** — a full, well-tracked squat.
+- The ESP32 accepted none of it. At the framing where the whole body fits the acquisition
+  square (body ≈ 65 % of frame height) the minimum ankle visibility during the same trace
+  was **0.27**, below the firmware's 0.5 gate, so `state` stayed `NO_POSE`. At the closer
+  framing reached earlier in the session (ankles 0.67–0.90, `conf` up to 0.87) the records
+  were accepted but the **3D world-landmark** knee read 140–156° while standing, below the
+  engine's 160° standing threshold, so no rep could complete; `reps` stayed at 7 and no
+  new event appeared. This is the same signature as the first session (recorded minima
+  130–150° while the stream carried 40°, resting `asym` 15–21° on a symmetric stance), so
+  it is the known depth (`Identity_4`) bias, not a regression from the gate/recovery
+  change, which only decides which crop the host tracks.
+- ROI attempts: `0.5625` (default), `0.75`, `1.0` (feet lost at the frame bottom) and
+  `0.45` (head clipped, every visibility zero). No configuration made ankles ≥ 0.5 and a
+  stable ≥ 160° standing angle coincide.
+- No squat threshold or firmware file was changed, per plan. The next lever is on the
+  board side: the ankle gate (firmware `min_visibility`) and/or a host-side angle source
+  that does not depend on the monocular world landmarks (the image-plane angles are good);
+  both need a decision before they are changed.
+
 ### Squat behaviour: partial
 
 With a person framed, `/state` reached `STANDING` (`conf` 0.51–0.79, non-zero `lms`),
@@ -418,7 +462,9 @@ stream does contain knees down to 40°, and no rep was reported clean. Cause, me
   and ankles 0.01–0.05, so a degenerate box still moved the ROI and `hold_last` then kept
   it for 2 s. The gate now demands both hips plus one knee, and the hold probes the
   acquisition square every 10 lost frames (see "Follow-up change" below); both were
-  verified offline only — no hardware session after the change;
+  verified offline at commit time, and a later hardware session on the same build
+  re-passed the stability gate but did not re-verify the squat path (see
+  "Re-verification 2026-12-13");
 - 46 of 48 gaps started in `DESCENDING` (32) or `BOTTOM` (14) — the landmark model drops
   the body at the bottom of the squat, and a rep whose bottom falls in a gap is credited
   with the shallowest knee that *was* seen.

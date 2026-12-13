@@ -199,7 +199,7 @@ rep), `min_knee_rep`, `msgs`, `errors`, `last_age_ms`, `ip`, `rssi`, `lms`
 Angles are 3D, from the hip-centred world landmarks in metres; `knee` is
 hip–knee–ankle, `hip` is shoulder–hip–knee, `torso` is mid-shoulder→mid-hip
 against world up, `asym` is the left/right knee difference. A side is used only
-when shoulder, hip, knee and ankle all have visibility ≥ 0.5; with both sides
+when shoulder, hip, knee and ankle all have visibility ≥ 0.5 on a side; with both sides
 usable the knee/hip angles are averaged. Angles are smoothed with an EMA
 (α = 0.3), reset when no pose is visible.
 
@@ -241,10 +241,16 @@ firmware adds no task-watchdog reset.
 
 ## Camera placement and power
 
-Camera level at chest height, 2–3 m away, one person, whole body including ankles
-inside the centered 648x648 acquisition ROI (`x` 252..900 of the 1152x648 preview,
-full image height). If ankles are cut off, move back or adjust the camera height
-before changing thresholds.
+Camera level at chest height, one person, whole body including ankles inside the
+centered 648x648 acquisition ROI (`x` 252..900 of the 1152x648 preview,
+full image height). Adjust distance so the whole body fills that square: too far and
+BlazePose loses the ankles, too close and they fall outside the crop.
+
+If `/state` stays `NO_POSE` while `lms` is non-empty, read the ankle entries
+(`lms[27]`/`lms[28]`, third element): the ESP32 rejects a record below 0.5 even when
+the host accepted it. In the 2026-12-13 session a correctly tracked squat (image knee
+93.9°–176.7°) was rejected this way with ankle visibility 0.2–0.3, so this is the
+first thing to check before touching thresholds.
 
 Power: 5 V on the barrel jack is required while the NNs run; the USB-C data link
 must stay attached for the whole session because the RVC2 stops its pipeline
