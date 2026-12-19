@@ -90,6 +90,8 @@ def create_app(capture):
                         confidence=command.get("confidence"),
                         median=command.get("median"),
                         speckle=command.get("speckle"),
+                        temporal=command.get("temporal"),
+                        spatial=command.get("spatial"),
                     )
                 elif kind == "reconnect":
                     capture.request_reconnect()

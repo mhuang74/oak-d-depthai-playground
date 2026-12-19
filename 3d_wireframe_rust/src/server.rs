@@ -196,6 +196,8 @@ fn handle_text(
                 confidence: object.get("confidence").filter(|value| !value.is_null()).cloned(),
                 median: object.get("median").filter(|value| !value.is_null()).cloned(),
                 speckle: object.get("speckle").filter(|value| !value.is_null()).cloned(),
+                temporal: object.get("temporal").filter(|value| !value.is_null()).cloned(),
+                spatial: object.get("spatial").filter(|value| !value.is_null()).cloned(),
             };
             capture.set_depth_config(update);
         }
@@ -495,9 +497,32 @@ mod tests {
         let hello = read_hello(&mut same).await;
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["protocol"], 1);
-        assert_eq!(hello["depth_config"]["confidence"], 200);
-        assert_eq!(hello["depth_config"]["median"], "KERNEL_7x7");
-        assert_eq!(hello["depth_config"]["speckle"], false);
+        for (key, expected) in [
+            ("confidence", serde_json::json!(200)),
+            ("median", serde_json::json!("KERNEL_7x7")),
+            ("speckle", serde_json::json!(true)),
+            (
+                "temporal",
+                serde_json::json!({
+                    "enabled": true,
+                    "persistency": "VALID_2_IN_LAST_4",
+                    "alpha": 0.4,
+                    "delta": 0,
+                }),
+            ),
+            (
+                "spatial",
+                serde_json::json!({
+                    "enabled": false,
+                    "hole_filling_radius": 2,
+                    "alpha": 0.5,
+                    "delta": 0,
+                    "num_iterations": 1,
+                }),
+            ),
+        ] {
+            assert_eq!(hello["depth_config"][key], expected, "hello depth_config.{key}");
+        }
         same.close(None).await.unwrap();
 
         // Missing origin is allowed.
@@ -739,6 +764,20 @@ mod tests {
             }
         };
 
+        let default_temporal = serde_json::json!({
+            "enabled": true,
+            "persistency": "VALID_2_IN_LAST_4",
+            "alpha": 0.4,
+            "delta": 0,
+        });
+        let default_spatial = serde_json::json!({
+            "enabled": false,
+            "hole_filling_radius": 2,
+            "alpha": 0.5,
+            "delta": 0,
+            "num_iterations": 1,
+        });
+
         send_text(
             &mut socket,
             r#"{"type":"depth_config","confidence":999,"median":"BOGUS","speckle":"yes"}"#,
@@ -746,7 +785,13 @@ mod tests {
         .await;
         expect_config(
             &capture,
-            serde_json::json!({"confidence": 255, "median": "KERNEL_7x7", "speckle": false}),
+            serde_json::json!({
+                "confidence": 255,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": default_temporal.clone(),
+                "spatial": default_spatial.clone(),
+            }),
             "after invalid values",
         )
         .await;
@@ -758,19 +803,131 @@ mod tests {
         .await;
         expect_config(
             &capture,
-            serde_json::json!({"confidence": 120, "median": "KERNEL_7x7", "speckle": false}),
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": default_temporal.clone(),
+                "spatial": default_spatial.clone(),
+            }),
             "after confidence only",
+        )
+        .await;
+
+        // Partial nested update preserves omitted nested fields.
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","temporal":{"enabled":false,"persistency":"VALID_1_IN_LAST_8","alpha":0.25}}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": {
+                    "enabled": false,
+                    "persistency": "VALID_1_IN_LAST_8",
+                    "alpha": 0.25,
+                    "delta": 0,
+                },
+                "spatial": default_spatial.clone(),
+            }),
+            "after partial temporal update",
         )
         .await;
 
         send_text(
             &mut socket,
-            r#"{"type":"depth_config","median":"KERNEL_3x3","speckle":true}"#,
+            r#"{"type":"depth_config","temporal":{"persistency":null,"alpha":null},"spatial":{"enabled":true,"hole_filling_radius":4,"alpha":0.3,"delta":20,"num_iterations":3}}"#,
         )
         .await;
         expect_config(
             &capture,
-            serde_json::json!({"confidence": 120, "median": "KERNEL_3x3", "speckle": true}),
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": {
+                    "enabled": false,
+                    "persistency": "VALID_1_IN_LAST_8",
+                    "alpha": 0.25,
+                    "delta": 0,
+                },
+                "spatial": {
+                    "enabled": true,
+                    "hole_filling_radius": 4,
+                    "alpha": 0.3,
+                    "delta": 20,
+                    "num_iterations": 3,
+                },
+            }),
+            "after null temporal fields and spatial update",
+        )
+        .await;
+
+        // Malformed nested values and PERSISTENCY_INDEFINITELY normalize without closing the socket.
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","temporal":"bad","spatial":[1,2],"confidence":null}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": default_temporal.clone(),
+                "spatial": default_spatial.clone(),
+            }),
+            "after malformed nested objects",
+        )
+        .await;
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","temporal":{"persistency":"PERSISTENCY_INDEFINITELY","alpha":9,"delta":-4}}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": {
+                    "enabled": true,
+                    "persistency": "VALID_2_IN_LAST_4",
+                    "alpha": 1.0,
+                    "delta": 0,
+                },
+                "spatial": default_spatial.clone(),
+            }),
+            "after indefinite persistence and clamping",
+        )
+        .await;
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","median":"KERNEL_3x3","speckle":false}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({
+                "confidence": 120,
+                "median": "KERNEL_3x3",
+                "speckle": false,
+                "temporal": {
+                    "enabled": true,
+                    "persistency": "VALID_2_IN_LAST_4",
+                    "alpha": 1.0,
+                    "delta": 0,
+                },
+                "spatial": default_spatial.clone(),
+            }),
             "after median and speckle",
         )
         .await;
@@ -780,36 +937,44 @@ mod tests {
             r#"{"type":"depth_config","confidence":null,"median":"MEDIAN_OFF"}"#,
         )
         .await;
-        expect_config(
-            &capture,
-            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true}),
-            "after null confidence",
-        )
-        .await;
+        let final_config = serde_json::json!({
+            "confidence": 120,
+            "median": "MEDIAN_OFF",
+            "speckle": false,
+            "temporal": {
+                "enabled": true,
+                "persistency": "VALID_2_IN_LAST_4",
+                "alpha": 1.0,
+                "delta": 0,
+            },
+            "spatial": default_spatial.clone(),
+        });
+        expect_config(&capture, final_config.clone(), "after null confidence").await;
 
         assert_eq!(
             capture.pending_depth_config(),
             Some(DepthConfig {
                 confidence: 120,
                 median: MedianFilter::Off,
-                speckle: true,
+                speckle: false,
+                temporal: crate::capture::TemporalConfig {
+                    enabled: true,
+                    persistency: crate::capture::TemporalPersistency::Valid2InLast4,
+                    alpha: 1.0,
+                    delta: 0,
+                },
+                spatial: crate::capture::SpatialConfig::default(),
             })
         );
 
         let (status, _, body) = http_get(addr, "/healthz").await;
         assert_eq!(status, 200);
         let health: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            health["depth_config"],
-            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true})
-        );
+        assert_eq!(health["depth_config"], final_config);
 
         let mut fresh = connect_ws(addr, None).await;
         let hello = read_hello(&mut fresh).await;
-        assert_eq!(
-            hello["depth_config"],
-            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true})
-        );
+        assert_eq!(hello["depth_config"], final_config);
         fresh.close(None).await.unwrap();
         socket.close(None).await.unwrap();
         server.abort();
@@ -958,9 +1123,27 @@ mod tests {
             assert!(value.get(key).is_some(), "missing {key}");
         }
         assert_eq!(value["state"], "running");
-        assert_eq!(value["depth_config"]["confidence"], 200);
-        assert_eq!(value["depth_config"]["median"], "KERNEL_7x7");
-        assert_eq!(value["depth_config"]["speckle"], false);
+        assert_eq!(
+            value["depth_config"],
+            serde_json::json!({
+                "confidence": 200,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": {
+                    "enabled": true,
+                    "persistency": "VALID_2_IN_LAST_4",
+                    "alpha": 0.4,
+                    "delta": 0,
+                },
+                "spatial": {
+                    "enabled": false,
+                    "hole_filling_radius": 2,
+                    "alpha": 0.5,
+                    "delta": 0,
+                    "num_iterations": 1,
+                },
+            })
+        );
         assert_eq!(value["frames_sent"], 12);
         assert_eq!(value["fps"], 14.5);
         assert_eq!(value["grid"]["cols"], 160);

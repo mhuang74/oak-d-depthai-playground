@@ -8,7 +8,8 @@ from dataclasses import asdict
 from aiohttp import client_exceptions, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from capture import GRID, LatestHub, normalize_depth_config
+from capture import GRID, LatestHub, merge_depth_config, normalize_depth_config
+from pipeline import PERSISTENCY_MAP
 from server import create_app
 
 
@@ -66,11 +67,22 @@ class FakeCapture:
     def health(self):
         return self.status()
 
-    def set_depth_config(self, *, confidence=None, median=None, speckle=None):
-        self.depth = normalize_depth_config(
-            confidence=self.depth.confidence if confidence is None else confidence,
-            median=self.depth.median if median is None else median,
-            speckle=self.depth.speckle if speckle is None else speckle,
+    def set_depth_config(
+        self,
+        *,
+        confidence=None,
+        median=None,
+        speckle=None,
+        temporal=None,
+        spatial=None,
+    ):
+        self.depth = merge_depth_config(
+            self.depth,
+            confidence=confidence,
+            median=median,
+            speckle=speckle,
+            temporal=temporal,
+            spatial=spatial,
         )
         return self.depth
 
@@ -101,10 +113,34 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hello["state"], "running")
         return ws, hello
 
+    def assert_default_depth_config(self, cfg):
+        self.assertEqual(cfg["confidence"], 200)
+        self.assertEqual(cfg["median"], "KERNEL_7x7")
+        self.assertIs(cfg["speckle"], True)
+        self.assertEqual(
+            cfg["temporal"],
+            {
+                "enabled": True,
+                "persistency": "VALID_2_IN_LAST_4",
+                "alpha": 0.4,
+                "delta": 0,
+            },
+        )
+        self.assertEqual(
+            cfg["spatial"],
+            {
+                "enabled": False,
+                "hole_filling_radius": 2,
+                "alpha": 0.5,
+                "delta": 0,
+                "num_iterations": 1,
+            },
+        )
+
     async def test_hello(self):
         ws, hello = await self.connect()
         self.assertEqual(hello["grid"], GRID)
-        self.assertEqual(hello["depth_config"]["confidence"], 200)
+        self.assert_default_depth_config(hello["depth_config"])
         self.assertIsNotNone(hello["device"])
         await ws.close()
 
@@ -164,11 +200,227 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.capture.depth.confidence, 255)
         self.assertEqual(self.capture.depth.median, "MEDIAN_OFF")
 
-        await ws.send_json({"type": "depth_config", "speckle": True, "confidence": "x"})
+        await ws.send_json({"type": "depth_config", "speckle": False, "confidence": "x"})
+        await self.settle()
+        self.assertEqual(self.capture.depth.confidence, 200)
+        self.assertFalse(self.capture.depth.speckle)
+        await ws.close()
+
+    async def test_depth_config_nested_partial_null_and_malformed(self):
+        ws, _ = await self.connect()
+
+        # Partial nested update preserves omitted nested fields.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "temporal": {"enabled": False, "persistency": "VALID_1_IN_LAST_8"},
+            }
+        )
+        await self.settle()
+        self.assertFalse(self.capture.depth.temporal.enabled)
+        self.assertEqual(self.capture.depth.temporal.persistency, "VALID_1_IN_LAST_8")
+        self.assertEqual(self.capture.depth.temporal.alpha, 0.4)
+        self.assertEqual(self.capture.depth.temporal.delta, 0)
+        self.assertFalse(self.capture.depth.spatial.enabled)
+
+        # Explicit JSON null preserves the current value.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "confidence": None,
+                "speckle": None,
+                "temporal": {"persistency": None, "alpha": None},
+            }
+        )
         await self.settle()
         self.assertEqual(self.capture.depth.confidence, 200)
         self.assertTrue(self.capture.depth.speckle)
+        self.assertFalse(self.capture.depth.temporal.enabled)
+        self.assertEqual(self.capture.depth.temporal.persistency, "VALID_1_IN_LAST_8")
+        self.assertEqual(self.capture.depth.temporal.alpha, 0.4)
+
+        # Clamping boundaries and truncation.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "temporal": {"alpha": 9.0, "delta": 999.7},
+                "spatial": {
+                    "enabled": True,
+                    "hole_filling_radius": 99.8,
+                    "alpha": 0.01,
+                    "delta": -4,
+                    "num_iterations": 99,
+                },
+            }
+        )
+        await self.settle()
+        self.assertEqual(self.capture.depth.temporal.alpha, 1.0)
+        self.assertEqual(self.capture.depth.temporal.delta, 100)
+        self.assertTrue(self.capture.depth.spatial.enabled)
+        self.assertEqual(self.capture.depth.spatial.hole_filling_radius, 5)
+        self.assertEqual(self.capture.depth.spatial.alpha, 0.1)
+        self.assertEqual(self.capture.depth.spatial.delta, 0)
+        self.assertEqual(self.capture.depth.spatial.num_iterations, 5)
+
+        # PERSISTENCY_INDEFINITELY is rejected and normalized to the default.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "temporal": {"persistency": "PERSISTENCY_INDEFINITELY"},
+            }
+        )
+        await self.settle()
+        self.assertEqual(self.capture.depth.temporal.persistency, "VALID_2_IN_LAST_4")
+
+        # Malformed nested values normalize to documented defaults, keeping the socket alive.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "confidence": "high",
+                "median": 7,
+                "speckle": "yes",
+                "temporal": "nope",
+                "spatial": [1, 2],
+            }
+        )
+        await self.settle()
+        self.assertEqual(self.capture.depth.confidence, 200)
+        self.assertEqual(self.capture.depth.median, "KERNEL_7x7")
+        self.assertTrue(self.capture.depth.speckle)
+        self.assertEqual(self.capture.depth.temporal.enabled, True)
+        self.assertEqual(self.capture.depth.temporal.persistency, "VALID_2_IN_LAST_4")
+        self.assertEqual(self.capture.depth.temporal.alpha, 0.4)
+        self.assertEqual(self.capture.depth.temporal.delta, 0)
+        self.assertEqual(self.capture.depth.spatial.enabled, False)
+        self.assertEqual(self.capture.depth.spatial.hole_filling_radius, 2)
+        self.assertEqual(self.capture.depth.spatial.alpha, 0.5)
+        self.assertEqual(self.capture.depth.spatial.delta, 0)
+        self.assertEqual(self.capture.depth.spatial.num_iterations, 1)
+
+        # A malformed nested field normalizes to its default while siblings merge.
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "spatial": {"enabled": True, "alpha": "bad", "num_iterations": None},
+            }
+        )
+        await self.settle()
+        self.assertTrue(self.capture.depth.spatial.enabled)
+        self.assertEqual(self.capture.depth.spatial.alpha, 0.5)
+        self.assertEqual(self.capture.depth.spatial.num_iterations, 1)
+
+        await ws.send_json({"type": "enable", "value": True})
+        await self.settle()
+        self.capture.frames.publish(b"alive")
+        msg = await asyncio.wait_for(ws.receive(), 2)
+        self.assertEqual(msg.data, b"alive")
         await ws.close()
+
+    async def test_depth_config_nested_round_trip_hello_and_healthz(self):
+        ws, _ = await self.connect()
+        await ws.send_json(
+            {
+                "type": "depth_config",
+                "confidence": 160,
+                "median": "KERNEL_5x5",
+                "speckle": True,
+                "temporal": {
+                    "enabled": False,
+                    "persistency": "VALID_2_OUT_OF_8",
+                    "alpha": 0.75,
+                    "delta": 10,
+                },
+                "spatial": {
+                    "enabled": True,
+                    "hole_filling_radius": 4,
+                    "alpha": 0.3,
+                    "delta": 20,
+                    "num_iterations": 3,
+                },
+            }
+        )
+        await self.settle()
+        expected = {
+            "confidence": 160,
+            "median": "KERNEL_5x5",
+            "speckle": True,
+            "temporal": {
+                "enabled": False,
+                "persistency": "VALID_2_OUT_OF_8",
+                "alpha": 0.75,
+                "delta": 10,
+            },
+            "spatial": {
+                "enabled": True,
+                "hole_filling_radius": 4,
+                "alpha": 0.3,
+                "delta": 20,
+                "num_iterations": 3,
+            },
+        }
+        await ws.close()
+
+        resp = await self.client.get("/healthz")
+        self.assertEqual(resp.status, 200)
+        health = await resp.json()
+        self.assertEqual(health["depth_config"], expected)
+
+        fresh, hello = await self.connect()
+        self.assertEqual(hello["depth_config"], expected)
+        await fresh.close()
+
+    async def test_normalize_depth_config_defaults_and_boundaries(self):
+        cfg = normalize_depth_config()
+        self.assertEqual(cfg.confidence, 200)
+        self.assertEqual(cfg.median, "KERNEL_7x7")
+        self.assertIs(cfg.speckle, True)
+        self.assertEqual(
+            (cfg.temporal.enabled, cfg.temporal.persistency, cfg.temporal.alpha, cfg.temporal.delta),
+            (True, "VALID_2_IN_LAST_4", 0.4, 0),
+        )
+        self.assertEqual(
+            (
+                cfg.spatial.enabled,
+                cfg.spatial.hole_filling_radius,
+                cfg.spatial.alpha,
+                cfg.spatial.delta,
+                cfg.spatial.num_iterations,
+            ),
+            (False, 2, 0.5, 0, 1),
+        )
+        self.assertNotIn("PERSISTENCY_INDEFINITELY", PERSISTENCY_MAP)
+        self.assertEqual(len(PERSISTENCY_MAP), 8)
+
+        clamped = normalize_depth_config(
+            confidence=-5,
+            median="bogus",
+            speckle="yes",
+            temporal={
+                "enabled": "no",
+                "persistency": "PERSISTENCY_INDEFINITELY",
+                "alpha": 0.05,
+                "delta": 150,
+            },
+            spatial={
+                "enabled": "yes",
+                "hole_filling_radius": -2,
+                "alpha": 2,
+                "delta": "bad",
+                "num_iterations": 0,
+            },
+        )
+        self.assertEqual(clamped.confidence, 0)
+        self.assertEqual(clamped.median, "KERNEL_7x7")
+        self.assertIs(clamped.speckle, True)
+        self.assertTrue(clamped.temporal.enabled)
+        self.assertEqual(clamped.temporal.persistency, "VALID_2_IN_LAST_4")
+        self.assertEqual(clamped.temporal.alpha, 0.1)
+        self.assertEqual(clamped.temporal.delta, 100)
+        self.assertIs(clamped.spatial.enabled, False)
+        self.assertEqual(clamped.spatial.hole_filling_radius, 0)
+        self.assertEqual(clamped.spatial.alpha, 1.0)
+        self.assertEqual(clamped.spatial.delta, 0)
+        self.assertEqual(clamped.spatial.num_iterations, 1)
 
     async def test_reconnect(self):
         ws, _ = await self.connect()
@@ -196,7 +448,7 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         body = await resp.json()
         self.assertEqual(body["state"], "running")
         self.assertEqual(body["grid"], GRID)
-        self.assertIn("depth_config", body)
+        self.assert_default_depth_config(body["depth_config"])
         self.assertIn("preview_subscribers", body)
 
     async def test_static_files(self):

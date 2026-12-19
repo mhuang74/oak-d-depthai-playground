@@ -117,6 +117,11 @@
         <span class="value" id="value-gridCols">96</span>
       </div>
       <div class="row">
+        <label for="param-validityHold">Validity hold (frames)</label>
+        <input type="range" id="param-validityHold" data-param="validityHold" min="0" max="5" step="1">
+        <span class="value" id="value-validityHold">2</span>
+      </div>
+      <div class="row">
         <label for="param-discontinuity">Discontinuity (mm)</label>
         <input type="range" id="param-discontinuity" data-param="discontinuity" min="0" max="2000" step="5">
         <span class="value" id="value-discontinuity">100</span>
@@ -160,6 +165,59 @@
       <div class="row">
         <label for="param-speckle">Speckle filter</label>
         <input type="checkbox" id="param-speckle" data-param="speckle">
+      </div>
+      <h3>Temporal</h3>
+      <div class="row">
+        <label for="param-temporalEnabled">Temporal filter</label>
+        <input type="checkbox" id="param-temporalEnabled" data-param="temporalEnabled">
+      </div>
+      <div class="row">
+        <label for="param-temporalPersistency">Persistency</label>
+        <select id="param-temporalPersistency" data-param="temporalPersistency">
+          <option value="PERSISTENCY_OFF">Off</option>
+          <option value="VALID_8_OUT_OF_8">Valid 8 of 8</option>
+          <option value="VALID_2_IN_LAST_3">Valid 2 in last 3</option>
+          <option value="VALID_2_IN_LAST_4">Valid 2 in last 4</option>
+          <option value="VALID_2_OUT_OF_8">Valid 2 of 8</option>
+          <option value="VALID_1_IN_LAST_2">Valid 1 in last 2</option>
+          <option value="VALID_1_IN_LAST_5">Valid 1 in last 5</option>
+          <option value="VALID_1_IN_LAST_8">Valid 1 in last 8</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="param-temporalAlpha">Temporal alpha</label>
+        <input type="range" id="param-temporalAlpha" data-param="temporalAlpha" min="0.1" max="1" step="0.05">
+        <span class="value" id="value-temporalAlpha">0.4</span>
+      </div>
+      <div class="row">
+        <label for="param-temporalDelta">Temporal delta</label>
+        <input type="range" id="param-temporalDelta" data-param="temporalDelta" min="0" max="100" step="1">
+        <span class="value" id="value-temporalDelta">0</span>
+      </div>
+      <h3>Spatial</h3>
+      <div class="row">
+        <label for="param-spatialEnabled">Spatial filter</label>
+        <input type="checkbox" id="param-spatialEnabled" data-param="spatialEnabled">
+      </div>
+      <div class="row">
+        <label for="param-spatialHoleFillingRadius">Hole fill radius</label>
+        <input type="range" id="param-spatialHoleFillingRadius" data-param="spatialHoleFillingRadius" min="0" max="5" step="1">
+        <span class="value" id="value-spatialHoleFillingRadius">2</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialAlpha">Spatial alpha</label>
+        <input type="range" id="param-spatialAlpha" data-param="spatialAlpha" min="0.1" max="1" step="0.05">
+        <span class="value" id="value-spatialAlpha">0.5</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialDelta">Spatial delta</label>
+        <input type="range" id="param-spatialDelta" data-param="spatialDelta" min="0" max="100" step="1">
+        <span class="value" id="value-spatialDelta">0</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialNumIterations">Iterations</label>
+        <input type="range" id="param-spatialNumIterations" data-param="spatialNumIterations" min="1" max="5" step="1">
+        <span class="value" id="value-spatialNumIterations">1</span>
       </div>
     </section>
 

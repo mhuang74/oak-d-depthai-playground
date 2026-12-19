@@ -11,6 +11,32 @@ GRID_H = 90
 STRIDE = 4
 PREVIEW_QUALITY = 70
 
+PERSISTENCY_MAP = {
+    "PERSISTENCY_OFF": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.PERSISTENCY_OFF,
+    "VALID_8_OUT_OF_8": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_8_OUT_OF_8,
+    "VALID_2_IN_LAST_3": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_2_IN_LAST_3,
+    "VALID_2_IN_LAST_4": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_2_IN_LAST_4,
+    "VALID_2_OUT_OF_8": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_2_OUT_OF_8,
+    "VALID_1_IN_LAST_2": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_1_IN_LAST_2,
+    "VALID_1_IN_LAST_5": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_1_IN_LAST_5,
+    "VALID_1_IN_LAST_8": dai.RawStereoDepthConfig.PostProcessing.TemporalFilter.PersistencyMode.VALID_1_IN_LAST_8,
+}
+
+
+def apply_stereo_filter_config(raw, cfg) -> None:
+    """Set all post-processing filter fields on a RawStereoDepthConfig."""
+    pp = raw.postProcessing
+    pp.speckleFilter.enable = cfg.speckle
+    pp.temporalFilter.enable = cfg.temporal.enabled
+    pp.temporalFilter.persistencyMode = PERSISTENCY_MAP[cfg.temporal.persistency]
+    pp.temporalFilter.alpha = cfg.temporal.alpha
+    pp.temporalFilter.delta = cfg.temporal.delta
+    pp.spatialFilter.enable = cfg.spatial.enabled
+    pp.spatialFilter.holeFillingRadius = cfg.spatial.hole_filling_radius
+    pp.spatialFilter.alpha = cfg.spatial.alpha
+    pp.spatialFilter.delta = cfg.spatial.delta
+    pp.spatialFilter.numIterations = cfg.spatial.num_iterations
+
 
 @dataclass(frozen=True)
 class PipelineBundle:
@@ -18,7 +44,7 @@ class PipelineBundle:
     stereo: dai.node.StereoDepth
 
 
-def build_pipeline(fps: int = 15) -> PipelineBundle:
+def build_pipeline(fps: int = 15, depth_config=None) -> PipelineBundle:
     """Build a fresh pipeline graph. ``dai.Device(pipeline)`` starts it."""
     p = dai.Pipeline()
 
@@ -52,11 +78,13 @@ def build_pipeline(fps: int = 15) -> PipelineBundle:
     stereo.setOutputKeepAspectRatio(True)
     raw = stereo.initialConfig.get()  # RawStereoDepthConfig; must set() back
     raw.postProcessing.decimationFilter.decimationFactor = 1
-    raw.postProcessing.speckleFilter.enable = False
-    raw.postProcessing.spatialFilter.enable = False
-    raw.postProcessing.temporalFilter.enable = False
     raw.postProcessing.thresholdFilter.minRange = 200
     raw.postProcessing.thresholdFilter.maxRange = 10000
+    if depth_config is None:
+        from capture import DepthConfig
+
+        depth_config = DepthConfig()
+    apply_stereo_filter_config(raw, depth_config)
     stereo.initialConfig.set(raw)
 
     enc = p.create(dai.node.VideoEncoder)

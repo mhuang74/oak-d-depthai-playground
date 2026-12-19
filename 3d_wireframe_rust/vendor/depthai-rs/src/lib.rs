@@ -572,7 +572,7 @@ pub use rerun_host_node::{
 };
 pub use rgbd::{DepthUnit, RgbdData, RgbdNode};
 pub use spi_out::SPIOutNode;
-pub use stereo_depth::{PresetMode as StereoPresetMode, StereoDepthNode};
+pub use stereo_depth::{PresetMode as StereoPresetMode, StereoDepthNode, StereoFilterConfig};
 pub use threaded_host_node::{ThreadedHostNode, ThreadedHostNodeContext, ThreadedHostNodeImpl};
 pub use timestamp::{DeviceClock, DeviceTimestamp, HostClock, HostTimestamp, MonotonicTimestamp};
 pub use video_encoder::{VideoEncoderNode, VideoEncoderProfile, VideoEncoderRateControlMode};

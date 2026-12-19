@@ -5,6 +5,23 @@ use crate::common::CameraBoardSocket;
 use crate::error::{Result, clear_error_flag, take_error_if_any};
 use crate::queue::InputQueue;
 
+/// Stereo depth post-processing fields forwarded to the DepthAI config helpers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StereoFilterConfig {
+    pub confidence: i32,
+    pub median: i32,
+    pub speckle: bool,
+    pub temporal_enabled: bool,
+    pub temporal_persistency: i32,
+    pub temporal_alpha: f32,
+    pub temporal_delta: i32,
+    pub spatial_enabled: bool,
+    pub spatial_hole_filling_radius: i32,
+    pub spatial_alpha: f32,
+    pub spatial_delta: i32,
+    pub spatial_num_iterations: i32,
+}
+
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PresetMode {
@@ -34,16 +51,25 @@ impl StereoDepthNode {
     /// Apply the reference stereo base configuration to `initialConfig`.
     ///
     /// Sets left-right check, subpixel, confidence, median filter and the
-    /// postprocessing filter base state without touching the preset's other
-    /// fields (extended disparity, cost matching).
-    pub fn apply_base_config(&self, confidence: i32, median: i32, speckle: bool) -> Result<()> {
+    /// postprocessing filters (speckle, temporal, spatial) without touching the
+    /// preset's other fields (extended disparity, cost matching).
+    pub fn apply_base_config(&self, config: StereoFilterConfig) -> Result<()> {
         clear_error_flag();
         unsafe {
             depthai::dai_stereo_apply_base_config(
                 self.node.handle(),
-                c_int(confidence),
-                c_int(median),
-                speckle,
+                c_int(config.confidence),
+                c_int(config.median),
+                config.speckle,
+                config.temporal_enabled,
+                c_int(config.temporal_persistency),
+                config.temporal_alpha,
+                c_int(config.temporal_delta),
+                config.spatial_enabled,
+                c_int(config.spatial_hole_filling_radius),
+                config.spatial_alpha,
+                c_int(config.spatial_delta),
+                c_int(config.spatial_num_iterations),
             )
         };
         if let Some(err) = take_error_if_any("failed to apply stereo base config") {
@@ -54,15 +80,24 @@ impl StereoDepthNode {
     }
 
     /// Send a runtime `StereoDepthConfig` through a stereo `inputConfig` queue.
-    pub fn send_config(&self, queue: &InputQueue, confidence: i32, median: i32, speckle: bool) -> Result<()> {
+    pub fn send_config(&self, queue: &InputQueue, config: StereoFilterConfig) -> Result<()> {
         clear_error_flag();
         unsafe {
             depthai::dai_stereo_send_config(
                 self.node.handle(),
                 queue.handle(),
-                c_int(confidence),
-                c_int(median),
-                speckle,
+                c_int(config.confidence),
+                c_int(config.median),
+                config.speckle,
+                config.temporal_enabled,
+                c_int(config.temporal_persistency),
+                config.temporal_alpha,
+                c_int(config.temporal_delta),
+                config.spatial_enabled,
+                c_int(config.spatial_hole_filling_radius),
+                config.spatial_alpha,
+                c_int(config.spatial_delta),
+                c_int(config.spatial_num_iterations),
             )
         };
         if let Some(err) = take_error_if_any("failed to send stereo depth config") {
