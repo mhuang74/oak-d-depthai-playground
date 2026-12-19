@@ -5,12 +5,18 @@ import queue
 import threading
 import time
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import depthai as dai
 
 from packets import GRID_H, GRID_W, as_rgb, encode_packet, sample_depth
-from pipeline import SRC_H, SRC_W, build_pipeline
+from pipeline import (
+    PERSISTENCY_MAP,
+    SRC_H,
+    SRC_W,
+    apply_stereo_filter_config,
+    build_pipeline,
+)
 
 GRID = {"cols": GRID_W, "rows": GRID_H, "stride": 4, "src_w": SRC_W, "src_h": SRC_H}
 
@@ -21,12 +27,30 @@ MEDIAN_MAP = {
     "KERNEL_7x7": dai.MedianFilter.KERNEL_7x7,
 }
 
+@dataclass(frozen=True)
+class TemporalConfig:
+    enabled: bool = True
+    persistency: str = "VALID_2_IN_LAST_4"
+    alpha: float = 0.4
+    delta: int = 0
+
+
+@dataclass(frozen=True)
+class SpatialConfig:
+    enabled: bool = False
+    hole_filling_radius: int = 2
+    alpha: float = 0.5
+    delta: int = 0
+    num_iterations: int = 1
+
 
 @dataclass(frozen=True)
 class DepthConfig:
     confidence: int = 200
     median: str = "KERNEL_7x7"
-    speckle: bool = False
+    speckle: bool = True
+    temporal: TemporalConfig = field(default_factory=TemporalConfig)
+    spatial: SpatialConfig = field(default_factory=SpatialConfig)
 
 
 @dataclass(frozen=True)
@@ -39,17 +63,172 @@ class DeviceInfo:
     intrinsics: dict
 
 
-def normalize_depth_config(confidence=200, median="KERNEL_7x7", speckle=False) -> DepthConfig:
-    try:
-        value = int(confidence)
-    except (TypeError, ValueError, OverflowError):
-        value = 200
-    value = min(255, max(0, value))
-    if median not in MEDIAN_MAP:
+def _finite_float(value, default):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    value = float(value)
+    if value != value or value in (float("inf"), float("-inf")):
+        return default
+    return value
+
+
+def _clamp_number(value, lo, hi, default, *, truncate=False):
+    number = _finite_float(value, None)
+    if number is None:
+        return default
+    if truncate:
+        number = float(int(number))
+    return min(hi, max(lo, number))
+
+
+def _clamp_int(value, lo, hi, default):
+    number = _clamp_number(value, lo, hi, default, truncate=True)
+    return int(number)
+
+
+def _normalize_bool(value, default):
+    return value if isinstance(value, bool) else default
+
+
+def normalize_temporal(value) -> TemporalConfig:
+    if not isinstance(value, dict):
+        return TemporalConfig()
+    enabled = _normalize_bool(value.get("enabled", True), True)
+    persistency = value.get("persistency", "VALID_2_IN_LAST_4")
+    if not isinstance(persistency, str) or persistency not in PERSISTENCY_MAP:
+        persistency = "VALID_2_IN_LAST_4"
+    alpha = _clamp_number(value.get("alpha", 0.4), 0.1, 1.0, 0.4)
+    delta = _clamp_int(value.get("delta", 0), 0, 100, 0)
+    return TemporalConfig(
+        enabled=enabled,
+        persistency=persistency,
+        alpha=alpha,
+        delta=delta,
+    )
+
+
+def normalize_spatial(value) -> SpatialConfig:
+    if not isinstance(value, dict):
+        return SpatialConfig()
+    enabled = _normalize_bool(value.get("enabled", False), False)
+    radius = _clamp_int(value.get("hole_filling_radius", 2), 0, 5, 2)
+    alpha = _clamp_number(value.get("alpha", 0.5), 0.1, 1.0, 0.5)
+    delta = _clamp_int(value.get("delta", 0), 0, 100, 0)
+    iterations = _clamp_int(value.get("num_iterations", 1), 1, 5, 1)
+    return SpatialConfig(
+        enabled=enabled,
+        hole_filling_radius=radius,
+        alpha=alpha,
+        delta=delta,
+        num_iterations=iterations,
+    )
+
+
+def normalize_depth_config(
+    confidence=200,
+    median="KERNEL_7x7",
+    speckle=True,
+    temporal=None,
+    spatial=None,
+) -> DepthConfig:
+    value = _clamp_int(confidence, 0, 255, 200)
+    if not isinstance(median, str) or median not in MEDIAN_MAP:
         median = "KERNEL_7x7"
-    if not isinstance(speckle, bool):
-        speckle = False
-    return DepthConfig(confidence=value, median=median, speckle=speckle)
+    speckle = _normalize_bool(speckle, True)
+    return DepthConfig(
+        confidence=value,
+        median=median,
+        speckle=speckle,
+        temporal=normalize_temporal(temporal),
+        spatial=normalize_spatial(spatial),
+    )
+
+
+def merge_depth_config(
+    current: DepthConfig,
+    *,
+    confidence=None,
+    median=None,
+    speckle=None,
+    temporal=None,
+    spatial=None,
+) -> DepthConfig:
+    return DepthConfig(
+        confidence=(
+            current.confidence
+            if confidence is None
+            else _clamp_int(confidence, 0, 255, 200)
+        ),
+        median=(
+            current.median
+            if median is None
+            else (median if isinstance(median, str) and median in MEDIAN_MAP else "KERNEL_7x7")
+        ),
+        speckle=(
+            current.speckle if speckle is None else _normalize_bool(speckle, True)
+        ),
+        temporal=(
+            current.temporal
+            if temporal is None
+            else _merge_temporal(current.temporal, temporal)
+        ),
+        spatial=(
+            current.spatial
+            if spatial is None
+            else _merge_spatial(current.spatial, spatial)
+        ),
+    )
+
+
+def _merge_field(obj, key, current):
+    if key not in obj or obj[key] is None:
+        return current
+    return obj[key]
+
+
+def _merge_temporal(current: TemporalConfig, value) -> TemporalConfig:
+    if not isinstance(value, dict):
+        return TemporalConfig()
+    enabled = _normalize_bool(_merge_field(value, "enabled", current.enabled), True)
+    persistency = _merge_field(value, "persistency", current.persistency)
+    if not isinstance(persistency, str) or persistency not in PERSISTENCY_MAP:
+        persistency = "VALID_2_IN_LAST_4"
+    alpha = _clamp_number(
+        _merge_field(value, "alpha", current.alpha), 0.1, 1.0, 0.4
+    )
+    delta = _clamp_int(_merge_field(value, "delta", current.delta), 0, 100, 0)
+    return TemporalConfig(
+        enabled=enabled,
+        persistency=persistency,
+        alpha=alpha,
+        delta=delta,
+    )
+
+
+def _merge_spatial(current: SpatialConfig, value) -> SpatialConfig:
+    if not isinstance(value, dict):
+        return SpatialConfig()
+    enabled = _normalize_bool(_merge_field(value, "enabled", current.enabled), False)
+    radius = _clamp_int(
+        _merge_field(value, "hole_filling_radius", current.hole_filling_radius),
+        0,
+        5,
+        2,
+    )
+    alpha = _clamp_number(
+        _merge_field(value, "alpha", current.alpha), 0.1, 1.0, 0.5
+    )
+    delta = _clamp_int(_merge_field(value, "delta", current.delta), 0, 100, 0)
+    iterations = _clamp_int(
+        _merge_field(value, "num_iterations", current.num_iterations), 1, 5, 1
+    )
+    return SpatialConfig(
+        enabled=enabled,
+        hole_filling_radius=radius,
+        alpha=alpha,
+        delta=delta,
+        num_iterations=iterations,
+    )
 
 
 class LatestHub:
@@ -151,13 +330,24 @@ class CaptureService:
     def health(self):
         return self.status()
 
-    def set_depth_config(self, *, confidence=None, median=None, speckle=None):
+    def set_depth_config(
+        self,
+        *,
+        confidence=None,
+        median=None,
+        speckle=None,
+        temporal=None,
+        spatial=None,
+    ):
         with self._lock:
             current = self._depth_config
-        cfg = normalize_depth_config(
-            confidence=current.confidence if confidence is None else confidence,
-            median=current.median if median is None else median,
-            speckle=current.speckle if speckle is None else speckle,
+        cfg = merge_depth_config(
+            current,
+            confidence=confidence,
+            median=median,
+            speckle=speckle,
+            temporal=temporal,
+            spatial=spatial,
         )
         with self._lock:
             self._depth_config = cfg
@@ -196,8 +386,10 @@ class CaptureService:
     def _run(self):
         while not self._stop.is_set():
             device = None
+            with self._lock:
+                cfg = self._depth_config
             try:
-                bundle = build_pipeline(self.fps)
+                bundle = build_pipeline(self.fps, cfg)
                 device = dai.Device(bundle.pipeline)
                 info = self._device_info(device)
                 with self._lock:
@@ -336,7 +528,8 @@ class CaptureService:
 
     def _apply_depth_config(self, cfg_q, stereo, cfg):
         raw = stereo.initialConfig.get()
-        raw.postProcessing.speckleFilter.enable = cfg.speckle
+        apply_stereo_filter_config(raw, cfg)
+        stereo.initialConfig.set(raw)
         msg = dai.StereoDepthConfig()
         msg.set(raw)
         msg.setConfidenceThreshold(cfg.confidence)
@@ -345,8 +538,17 @@ class CaptureService:
             cfg_q.send(msg)
         except Exception as exc:
             self._log(f"depth config send error: {type(exc).__name__}: {exc}")
+            return
         self._log(
-            f"depth config: confidence={cfg.confidence} median={cfg.median} speckle={cfg.speckle}"
+            "depth config: "
+            f"confidence={cfg.confidence} median={cfg.median} speckle={cfg.speckle} "
+            f"temporal_enabled={cfg.temporal.enabled} "
+            f"persistency={cfg.temporal.persistency} "
+            f"temporal_alpha={cfg.temporal.alpha} temporal_delta={cfg.temporal.delta} "
+            f"spatial_enabled={cfg.spatial.enabled} "
+            f"hole_filling_radius={cfg.spatial.hole_filling_radius} "
+            f"spatial_alpha={cfg.spatial.alpha} spatial_delta={cfg.spatial.delta} "
+            f"spatial_iterations={cfg.spatial.num_iterations}"
         )
 
     def _prune_timestamps(self):

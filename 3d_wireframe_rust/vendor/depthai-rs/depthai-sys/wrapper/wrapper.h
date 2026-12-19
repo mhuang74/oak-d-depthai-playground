@@ -462,9 +462,19 @@ API void dai_stereo_initial_set_left_right_check_threshold(DaiNode stereo,
 API void dai_stereo_initial_set_threshold_filter_max_range(DaiNode stereo,
                                                            int max_range);
 API void dai_stereo_apply_base_config(DaiNode stereo, int confidence,
-                                      int median, bool speckle);
+                                      int median, bool speckle,
+                                      bool temporal_enabled, int temporal_persistency,
+                                      float temporal_alpha, int temporal_delta,
+                                      bool spatial_enabled, int spatial_hole_filling_radius,
+                                      float spatial_alpha, int spatial_delta,
+                                      int spatial_num_iterations);
 API void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue,
-                                int confidence, int median, bool speckle);
+                                int confidence, int median, bool speckle,
+                                bool temporal_enabled, int temporal_persistency,
+                                float temporal_alpha, int temporal_delta,
+                                bool spatial_enabled, int spatial_hole_filling_radius,
+                                float spatial_alpha, int spatial_delta,
+                                int spatial_num_iterations);
 
 // RGBD configuration helpers
 API void dai_rgbd_set_depth_unit(DaiNode rgbd, int depth_unit);

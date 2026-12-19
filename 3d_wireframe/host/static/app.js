@@ -11,6 +11,7 @@ const INVALID_SEARCH_RADIUS = 6;
 const INVALID_MARK_HALF = 3;
 const INVALID_COLOR = "#d946ef";
 const INVALID_ALPHA = 0.55;
+const SOURCE_CELLS = 160 * 90;
 
 const DEFAULTS = {
   enabled: true,
@@ -27,6 +28,7 @@ const DEFAULTS = {
   discontinuity: 100,
   maxLink: 600,
   smoothing: 0,
+  validityHold: 2,
   fov: 55,
   autoRotate: false,
   autoRotateSpeed: 0.35,
@@ -34,12 +36,31 @@ const DEFAULTS = {
   previews: true,
   confidence: 200,
   median: "KERNEL_7x7",
-  speckle: false,
+  speckle: true,
+  temporalEnabled: true,
+  temporalPersistency: "VALID_2_IN_LAST_4",
+  temporalAlpha: 0.4,
+  temporalDelta: 0,
+  spatialEnabled: false,
+  spatialHoleFillingRadius: 2,
+  spatialAlpha: 0.5,
+  spatialDelta: 0,
+  spatialNumIterations: 1,
 };
 
 const ENUMS = {
   colormap: ["turbo", "viridis", "gray"],
   median: ["MEDIAN_OFF", "KERNEL_3x3", "KERNEL_5x5", "KERNEL_7x7"],
+  temporalPersistency: [
+    "PERSISTENCY_OFF",
+    "VALID_8_OUT_OF_8",
+    "VALID_2_IN_LAST_3",
+    "VALID_2_IN_LAST_4",
+    "VALID_2_OUT_OF_8",
+    "VALID_1_IN_LAST_2",
+    "VALID_1_IN_LAST_5",
+    "VALID_1_IN_LAST_8",
+  ],
 };
 
 const NUMERIC = {
@@ -52,13 +73,29 @@ const NUMERIC = {
   discontinuity: [0, 2000, 5],
   maxLink: [0, 5000, 10],
   smoothing: [0, 0.9, 0.05],
+  validityHold: [0, 5, 1],
   fov: [20, 90, 1],
   autoRotateSpeed: [0.05, 1.5, 0.05],
   renderFpsCap: [1, 30, 1],
   confidence: [0, 255, 1],
+  temporalAlpha: [0.1, 1, 0.05],
+  temporalDelta: [0, 100, 1],
+  spatialHoleFillingRadius: [0, 5, 1],
+  spatialAlpha: [0.1, 1, 0.05],
+  spatialDelta: [0, 100, 1],
+  spatialNumIterations: [1, 5, 1],
 };
 
-const BOOLS = ["enabled", "showPoints", "autoRotate", "previews", "speckle", "showInvalid"];
+const BOOLS = [
+  "enabled",
+  "showPoints",
+  "autoRotate",
+  "previews",
+  "speckle",
+  "showInvalid",
+  "temporalEnabled",
+  "spatialEnabled",
+];
 const GEOMETRY_KEYS = new Set([
   "gridCols",
   "minDepth",
@@ -66,8 +103,22 @@ const GEOMETRY_KEYS = new Set([
   "discontinuity",
   "maxLink",
   "smoothing",
+  "validityHold",
 ]);
-const DEPTH_KEYS = new Set(["confidence", "median", "speckle"]);
+const DEPTH_KEYS = new Set([
+  "confidence",
+  "median",
+  "speckle",
+  "temporalEnabled",
+  "temporalPersistency",
+  "temporalAlpha",
+  "temporalDelta",
+  "spatialEnabled",
+  "spatialHoleFillingRadius",
+  "spatialAlpha",
+  "spatialDelta",
+  "spatialNumIterations",
+]);
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value));
@@ -208,6 +259,10 @@ const state = {
   smoothValid: null,
   smoothCols: 0,
   smoothPacket: null,
+  stableDepth: new Uint16Array(SOURCE_CELLS),
+  stablePresent: new Uint8Array(SOURCE_CELLS),
+  invalidStreak: new Uint8Array(SOURCE_CELLS),
+  stablePacket: null,
   depthEditedAt: -1e9,
   depthTimer: null,
   lastBuild: -1e9,
@@ -343,6 +398,58 @@ function parsePacket(buffer) {
 }
 
 // ---------------------------------------------------------------------------
+// Source-grid validity hysteresis
+// ---------------------------------------------------------------------------
+
+function resetStabilityState() {
+  state.stableDepth.fill(0);
+  state.stablePresent.fill(0);
+  state.invalidStreak.fill(0);
+  state.stablePacket = null;
+  state.smooth = null;
+  state.smoothValid = null;
+  state.smoothCols = 0;
+  state.smoothPacket = null;
+}
+
+function updateStableGrid(packet) {
+  if (!packet || state.stablePacket === packet) return false;
+  const hold = Math.max(0, Math.round(params.validityHold));
+  const depth = packet.depth;
+  for (let idx = 0; idx < SOURCE_CELLS; idx += 1) {
+    const z = depth.getUint16(idx * 2, true);
+    if (z !== 0) {
+      state.stableDepth[idx] = z;
+      state.stablePresent[idx] = 1;
+      state.invalidStreak[idx] = 0;
+    } else if (state.stablePresent[idx] && state.invalidStreak[idx] < hold) {
+      state.invalidStreak[idx] += 1;
+    } else {
+      state.stableDepth[idx] = 0;
+      state.stablePresent[idx] = 0;
+      state.invalidStreak[idx] = 0;
+    }
+  }
+  state.stablePacket = packet;
+  return true;
+}
+
+function rebuildStabilityFromCurrentPacket() {
+  resetStabilityState();
+  if (state.packet) updateStableGrid(state.packet);
+  state.geometryDirty = true;
+  state.drawDirty = true;
+  drawDepthThumb();
+}
+
+function resetStability() {
+  resetStabilityState();
+  state.geometryDirty = true;
+  state.drawDirty = true;
+  drawDepthThumb();
+}
+
+// ---------------------------------------------------------------------------
 // Geometry
 // ---------------------------------------------------------------------------
 
@@ -368,6 +475,7 @@ function rebuildGeometry() {
   if (!packet || !state.intrinsics || !state.intrinsics.fx || !state.intrinsics.fy) {
     state.geometry = empty;
     state.geometryDirty = false;
+    drawDepthThumb();
     return;
   }
 
@@ -410,8 +518,13 @@ function rebuildGeometry() {
     for (let i = 0; i < cols; i += 1) {
       const sx = colIdx[i];
       const idx = j * cols + i;
-      let z = packet.depth.getUint16((sy * GRID_COLS + sx) * 2, true);
-      const ok = z !== 0 && z >= params.minDepth && z <= params.maxDepth;
+      const srcCell = sy * GRID_COLS + sx;
+      let z = state.stableDepth[srcCell];
+      const ok =
+        state.stablePresent[srcCell] === 1 &&
+        z !== 0 &&
+        z >= params.minDepth &&
+        z <= params.maxDepth;
       if (ok && smooth && prevValid[idx]) {
         z = newFrame ? alpha * smooth[idx] + (1 - alpha) * z : smooth[idx];
       }
@@ -765,7 +878,7 @@ function drawDepthThumb() {
   const span = Math.max(1, zmax - zmin);
   const data = thumbImage.data;
   for (let idx = 0; idx < GRID_COLS * GRID_ROWS; idx += 1) {
-    const z = state.packet.depth.getUint16(idx * 2, true);
+    const z = state.stablePresent[idx] ? state.stableDepth[idx] : 0;
     const o = idx * 4;
     if (z === 0) {
       data[o] = 0;
@@ -811,6 +924,19 @@ function sendDepthConfig() {
     confidence: params.confidence,
     median: params.median,
     speckle: params.speckle,
+    temporal: {
+      enabled: params.temporalEnabled,
+      persistency: params.temporalPersistency,
+      alpha: params.temporalAlpha,
+      delta: params.temporalDelta,
+    },
+    spatial: {
+      enabled: params.spatialEnabled,
+      hole_filling_radius: params.spatialHoleFillingRadius,
+      alpha: params.spatialAlpha,
+      delta: params.spatialDelta,
+      num_iterations: params.spatialNumIterations,
+    },
   });
 }
 
@@ -837,6 +963,7 @@ function connectWS() {
 
   ws.onopen = () => {
     state.wsBackoff = 500;
+    resetStability();
     sendEnable();
   };
 
@@ -852,12 +979,15 @@ function connectWS() {
     }
     state.packet = packet;
     state.recvTimes.push(performance.now());
-    state.geometryDirty = true;
-    drawDepthThumb();
+    if (updateStableGrid(packet)) {
+      state.geometryDirty = true;
+      drawDepthThumb();
+    }
   };
 
   ws.onclose = () => {
     if (state.ws === ws) state.ws = null;
+    resetStability();
     const delay = state.wsBackoff;
     state.wsBackoff = Math.min(5000, state.wsBackoff * 2);
     setTimeout(connectWS, delay);
@@ -896,11 +1026,28 @@ function handleHello(text) {
 }
 
 function adoptDepthConfig(cfg) {
-  if (!cfg) return;
+  if (!cfg || typeof cfg !== "object") return;
   if (performance.now() - state.depthEditedAt < 500) return;
-  params.confidence = cfg.confidence;
-  params.median = cfg.median;
-  params.speckle = cfg.speckle;
+  if ("confidence" in cfg) params.confidence = cfg.confidence;
+  if ("median" in cfg) params.median = cfg.median;
+  if ("speckle" in cfg) params.speckle = cfg.speckle;
+  const temporal = cfg.temporal;
+  if (temporal && typeof temporal === "object") {
+    if ("enabled" in temporal) params.temporalEnabled = temporal.enabled;
+    if ("persistency" in temporal) params.temporalPersistency = temporal.persistency;
+    if ("alpha" in temporal) params.temporalAlpha = temporal.alpha;
+    if ("delta" in temporal) params.temporalDelta = temporal.delta;
+  }
+  const spatial = cfg.spatial;
+  if (spatial && typeof spatial === "object") {
+    if ("enabled" in spatial) params.spatialEnabled = spatial.enabled;
+    if ("hole_filling_radius" in spatial) {
+      params.spatialHoleFillingRadius = spatial.hole_filling_radius;
+    }
+    if ("alpha" in spatial) params.spatialAlpha = spatial.alpha;
+    if ("delta" in spatial) params.spatialDelta = spatial.delta;
+    if ("num_iterations" in spatial) params.spatialNumIterations = spatial.num_iterations;
+  }
   normalizeInto(params, params);
   syncUI();
   saveParams();
@@ -1004,14 +1151,16 @@ function applyPreviews() {
 function applyEnabled(userInitiated) {
   if (params.enabled) {
     if (userInitiated) {
-      sendEnable();
+      resetStabilityState();
+      if (state.packet) updateStableGrid(state.packet);
       state.geometryDirty = true;
       state.drawDirty = true;
+      sendEnable();
     }
   } else {
     if (userInitiated) {
+      resetStability();
       sendEnable();
-      state.drawDirty = true;
     }
   }
 }
@@ -1033,6 +1182,7 @@ function handleControl(input) {
 
   if (DEPTH_KEYS.has(key)) scheduleDepthSend();
   if (GEOMETRY_KEYS.has(key)) state.geometryDirty = true;
+  if (key === "validityHold") rebuildStabilityFromCurrentPacket();
   if (key === "previews") applyPreviews();
   if (key === "enabled") {
     applyEnabled(true);
@@ -1081,10 +1231,16 @@ function presetLoad() {
     setMessage("select a preset to load");
     return;
   }
+  const previousValidityHold = params.validityHold;
+  const previousEnabled = params.enabled;
   normalizeInto(params, state.presets[name]);
   state.depthEditedAt = performance.now();
   clearTimeout(state.depthTimer);
   state.depthTimer = null;
+  if (params.validityHold !== previousValidityHold || params.enabled !== previousEnabled) {
+    resetStabilityState();
+    if (state.packet) updateStableGrid(state.packet);
+  }
   saveParams();
   syncUI();
   applyPreviews();
@@ -1111,10 +1267,8 @@ function presetReset() {
   normalizeInto(params, DEFAULTS);
   params.enabled = true;
   state.depthEditedAt = performance.now();
-  state.smooth = null;
-  state.smoothValid = null;
-  state.smoothCols = 0;
-  state.smoothPacket = null;
+  resetStabilityState();
+  if (state.packet) updateStableGrid(state.packet);
   saveParams();
   syncUI();
   applyPreviews();
@@ -1370,6 +1524,7 @@ document.getElementById("btn-controls").addEventListener("click", () => {
 
 document.getElementById("btn-fullscreen").addEventListener("click", toggleFullscreen);
 document.getElementById("btn-reconnect").addEventListener("click", () => {
+  resetStability();
   sendJSON({ type: "reconnect" });
   setMessage("reconnect requested");
 });

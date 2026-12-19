@@ -2440,7 +2440,49 @@ void dai_stereo_initial_set_threshold_filter_max_range(DaiNode stereo, int max_r
     }
 }
 
-void dai_stereo_apply_base_config(DaiNode stereo, int confidence, int median, bool speckle) {
+static void _dai_apply_stereo_postprocessing(
+    dai::StereoDepthConfig& cfg,
+    int confidence,
+    int median,
+    bool speckle,
+    bool temporal_enabled,
+    int temporal_persistency,
+    float temporal_alpha,
+    int temporal_delta,
+    bool spatial_enabled,
+    int spatial_hole_filling_radius,
+    float spatial_alpha,
+    int spatial_delta,
+    int spatial_num_iterations) {
+    cfg.setConfidenceThreshold(confidence);
+    cfg.setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
+    cfg.postProcessing.speckleFilter.enable = speckle;
+    cfg.postProcessing.temporalFilter.enable = temporal_enabled;
+    cfg.postProcessing.temporalFilter.persistencyMode =
+        static_cast<dai::StereoDepthConfig::PostProcessing::TemporalFilter::PersistencyMode>(temporal_persistency);
+    cfg.postProcessing.temporalFilter.alpha = temporal_alpha;
+    cfg.postProcessing.temporalFilter.delta = temporal_delta;
+    cfg.postProcessing.spatialFilter.enable = spatial_enabled;
+    cfg.postProcessing.spatialFilter.holeFillingRadius =
+        static_cast<std::uint8_t>(std::clamp(spatial_hole_filling_radius, 0, 5));
+    cfg.postProcessing.spatialFilter.alpha = spatial_alpha;
+    cfg.postProcessing.spatialFilter.delta = spatial_delta;
+    cfg.postProcessing.spatialFilter.numIterations = spatial_num_iterations;
+}
+
+void dai_stereo_apply_base_config(DaiNode stereo,
+                                  int confidence,
+                                  int median,
+                                  bool speckle,
+                                  bool temporal_enabled,
+                                  int temporal_persistency,
+                                  float temporal_alpha,
+                                  int temporal_delta,
+                                  bool spatial_enabled,
+                                  int spatial_hole_filling_radius,
+                                  float spatial_alpha,
+                                  int spatial_delta,
+                                  int spatial_num_iterations) {
     if(!stereo) {
         last_error = "dai_stereo_apply_base_config: null stereo";
         return;
@@ -2455,12 +2497,21 @@ void dai_stereo_apply_base_config(DaiNode stereo, int confidence, int median, bo
         cfg.setLeftRightCheck(true);
         cfg.setSubpixel(true);
         cfg.setSubpixelFractionalBits(3);
-        cfg.setConfidenceThreshold(confidence);
-        cfg.setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
+        _dai_apply_stereo_postprocessing(
+            cfg,
+            confidence,
+            median,
+            speckle,
+            temporal_enabled,
+            temporal_persistency,
+            temporal_alpha,
+            temporal_delta,
+            spatial_enabled,
+            spatial_hole_filling_radius,
+            spatial_alpha,
+            spatial_delta,
+            spatial_num_iterations);
         cfg.postProcessing.decimationFilter.decimationFactor = 1;
-        cfg.postProcessing.speckleFilter.enable = speckle;
-        cfg.postProcessing.spatialFilter.enable = false;
-        cfg.postProcessing.temporalFilter.enable = false;
         cfg.postProcessing.thresholdFilter.minRange = 200;
         cfg.postProcessing.thresholdFilter.maxRange = 10000;
     } catch(const std::exception& e) {
@@ -2468,7 +2519,20 @@ void dai_stereo_apply_base_config(DaiNode stereo, int confidence, int median, bo
     }
 }
 
-void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue, int confidence, int median, bool speckle) {
+void dai_stereo_send_config(DaiNode stereo,
+                            DaiInputQueue queue,
+                            int confidence,
+                            int median,
+                            bool speckle,
+                            bool temporal_enabled,
+                            int temporal_persistency,
+                            float temporal_alpha,
+                            int temporal_delta,
+                            bool spatial_enabled,
+                            int spatial_hole_filling_radius,
+                            float spatial_alpha,
+                            int spatial_delta,
+                            int spatial_num_iterations) {
     if(!stereo || !queue) {
         last_error = "dai_stereo_send_config: null stereo/queue";
         return;
@@ -2485,9 +2549,20 @@ void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue, int confidence,
             return;
         }
         auto cfg = std::make_shared<dai::StereoDepthConfig>(*s->initialConfig);
-        cfg->setConfidenceThreshold(confidence);
-        cfg->setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
-        cfg->postProcessing.speckleFilter.enable = speckle;
+        _dai_apply_stereo_postprocessing(
+            *cfg,
+            confidence,
+            median,
+            speckle,
+            temporal_enabled,
+            temporal_persistency,
+            temporal_alpha,
+            temporal_delta,
+            spatial_enabled,
+            spatial_hole_filling_radius,
+            spatial_alpha,
+            spatial_delta,
+            spatial_num_iterations);
         // The live node runs with inputAlignTo/camera alignment, whose effective
         // depthAlign mode is CENTER. A runtime config carrying AUTO is rejected
         // and leaves the filters unapplied, so pin the matching mode here.

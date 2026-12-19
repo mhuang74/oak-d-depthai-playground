@@ -12,7 +12,8 @@ use depthai::output::{Input, Output};
 use depthai::pipeline::Node;
 use depthai::{
     Colormap, Device, DevicePlatform, ImageManipNode, ImageManipResizeMode, InputQueue, Pipeline,
-    SPIOutNode, StereoDepthNode, StereoPresetMode, VideoEncoderNode, VideoEncoderProfile,
+    SPIOutNode, StereoDepthNode, StereoFilterConfig, StereoPresetMode, VideoEncoderNode,
+    VideoEncoderProfile,
 };
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -66,10 +67,127 @@ impl MedianFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum TemporalPersistency {
+    #[serde(rename = "PERSISTENCY_OFF")]
+    PersistencyOff,
+    #[serde(rename = "VALID_8_OUT_OF_8")]
+    Valid8OutOf8,
+    #[serde(rename = "VALID_2_IN_LAST_3")]
+    Valid2InLast3,
+    #[serde(rename = "VALID_2_IN_LAST_4")]
+    Valid2InLast4,
+    #[serde(rename = "VALID_2_OUT_OF_8")]
+    Valid2OutOf8,
+    #[serde(rename = "VALID_1_IN_LAST_2")]
+    Valid1InLast2,
+    #[serde(rename = "VALID_1_IN_LAST_5")]
+    Valid1InLast5,
+    #[serde(rename = "VALID_1_IN_LAST_8")]
+    Valid1InLast8,
+}
+
+impl TemporalPersistency {
+    pub fn raw(self) -> i32 {
+        match self {
+            Self::PersistencyOff => 0,
+            Self::Valid8OutOf8 => 1,
+            Self::Valid2InLast3 => 2,
+            Self::Valid2InLast4 => 3,
+            Self::Valid2OutOf8 => 4,
+            Self::Valid1InLast2 => 5,
+            Self::Valid1InLast5 => 6,
+            Self::Valid1InLast8 => 7,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PersistencyOff => "PERSISTENCY_OFF",
+            Self::Valid8OutOf8 => "VALID_8_OUT_OF_8",
+            Self::Valid2InLast3 => "VALID_2_IN_LAST_3",
+            Self::Valid2InLast4 => "VALID_2_IN_LAST_4",
+            Self::Valid2OutOf8 => "VALID_2_OUT_OF_8",
+            Self::Valid1InLast2 => "VALID_1_IN_LAST_2",
+            Self::Valid1InLast5 => "VALID_1_IN_LAST_5",
+            Self::Valid1InLast8 => "VALID_1_IN_LAST_8",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "PERSISTENCY_OFF" => Some(Self::PersistencyOff),
+            "VALID_8_OUT_OF_8" => Some(Self::Valid8OutOf8),
+            "VALID_2_IN_LAST_3" => Some(Self::Valid2InLast3),
+            "VALID_2_IN_LAST_4" => Some(Self::Valid2InLast4),
+            "VALID_2_OUT_OF_8" => Some(Self::Valid2OutOf8),
+            "VALID_1_IN_LAST_2" => Some(Self::Valid1InLast2),
+            "VALID_1_IN_LAST_5" => Some(Self::Valid1InLast5),
+            "VALID_1_IN_LAST_8" => Some(Self::Valid1InLast8),
+            _ => None,
+        }
+    }
+}
+
+impl Default for TemporalPersistency {
+    fn default() -> Self {
+        Self::Valid2InLast4
+    }
+}
+
+fn serialize_alpha<S: serde::Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
+    let rounded = ((*value as f64) * 10000.0).round() / 10000.0;
+    serializer.serialize_f64(rounded)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct TemporalConfig {
+    pub enabled: bool,
+    pub persistency: TemporalPersistency,
+    #[serde(serialize_with = "serialize_alpha")]
+    pub alpha: f32,
+    pub delta: i32,
+}
+
+impl Default for TemporalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            persistency: TemporalPersistency::Valid2InLast4,
+            alpha: 0.4,
+            delta: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct SpatialConfig {
+    pub enabled: bool,
+    pub hole_filling_radius: u8,
+    #[serde(serialize_with = "serialize_alpha")]
+    pub alpha: f32,
+    pub delta: i32,
+    pub num_iterations: i32,
+}
+
+impl Default for SpatialConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hole_filling_radius: 2,
+            alpha: 0.5,
+            delta: 0,
+            num_iterations: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct DepthConfig {
     pub confidence: u8,
     pub median: MedianFilter,
     pub speckle: bool,
+    pub temporal: TemporalConfig,
+    pub spatial: SpatialConfig,
 }
 
 impl Default for DepthConfig {
@@ -77,7 +195,28 @@ impl Default for DepthConfig {
         Self {
             confidence: 200,
             median: MedianFilter::Kernel7x7,
-            speckle: false,
+            speckle: true,
+            temporal: TemporalConfig::default(),
+            spatial: SpatialConfig::default(),
+        }
+    }
+}
+
+impl DepthConfig {
+    pub fn stereo_filter_config(&self) -> StereoFilterConfig {
+        StereoFilterConfig {
+            confidence: self.confidence as i32,
+            median: self.median.raw(),
+            speckle: self.speckle,
+            temporal_enabled: self.temporal.enabled,
+            temporal_persistency: self.temporal.persistency.raw(),
+            temporal_alpha: self.temporal.alpha,
+            temporal_delta: self.temporal.delta,
+            spatial_enabled: self.spatial.enabled,
+            spatial_hole_filling_radius: self.spatial.hole_filling_radius as i32,
+            spatial_alpha: self.spatial.alpha,
+            spatial_delta: self.spatial.delta,
+            spatial_num_iterations: self.spatial.num_iterations,
         }
     }
 }
@@ -87,6 +226,8 @@ pub struct DepthConfigUpdate {
     pub confidence: Option<serde_json::Value>,
     pub median: Option<serde_json::Value>,
     pub speckle: Option<serde_json::Value>,
+    pub temporal: Option<serde_json::Value>,
+    pub spatial: Option<serde_json::Value>,
 }
 
 fn normalize_confidence(value: &serde_json::Value) -> u8 {
@@ -97,6 +238,91 @@ fn normalize_confidence(value: &serde_json::Value) -> u8 {
         return 200;
     }
     number.trunc().clamp(0.0, 255.0) as u8
+}
+
+fn finite_number(value: &serde_json::Value) -> Option<f64> {
+    let number = value.as_f64()?;
+    number.is_finite().then_some(number)
+}
+
+fn normalize_alpha(value: &serde_json::Value, default: f32) -> f32 {
+    finite_number(value)
+        .map(|number| number.clamp(0.1, 1.0) as f32)
+        .unwrap_or(default)
+}
+
+fn normalize_int_clamp(value: &serde_json::Value, lo: f64, hi: f64, default: i32) -> i32 {
+    finite_number(value)
+        .map(|number| number.trunc().clamp(lo, hi) as i32)
+        .unwrap_or(default)
+}
+
+fn normalize_bool(value: &serde_json::Value, default: bool) -> bool {
+    value.as_bool().unwrap_or(default)
+}
+
+fn merge_temporal(current: TemporalConfig, value: &serde_json::Value) -> TemporalConfig {
+    let Some(object) = value.as_object() else {
+        return TemporalConfig::default();
+    };
+    let enabled = match object.get("enabled") {
+        None | Some(serde_json::Value::Null) => current.enabled,
+        Some(value) => normalize_bool(value, true),
+    };
+    let persistency = match object.get("persistency") {
+        None | Some(serde_json::Value::Null) => current.persistency,
+        Some(value) => value
+            .as_str()
+            .and_then(TemporalPersistency::from_name)
+            .unwrap_or_default(),
+    };
+    let alpha = match object.get("alpha") {
+        None | Some(serde_json::Value::Null) => current.alpha,
+        Some(value) => normalize_alpha(value, 0.4),
+    };
+    let delta = match object.get("delta") {
+        None | Some(serde_json::Value::Null) => current.delta,
+        Some(value) => normalize_int_clamp(value, 0.0, 100.0, 0),
+    };
+    TemporalConfig {
+        enabled,
+        persistency,
+        alpha,
+        delta,
+    }
+}
+
+fn merge_spatial(current: SpatialConfig, value: &serde_json::Value) -> SpatialConfig {
+    let Some(object) = value.as_object() else {
+        return SpatialConfig::default();
+    };
+    let enabled = match object.get("enabled") {
+        None | Some(serde_json::Value::Null) => current.enabled,
+        Some(value) => normalize_bool(value, false),
+    };
+    let hole_filling_radius = match object.get("hole_filling_radius") {
+        None | Some(serde_json::Value::Null) => current.hole_filling_radius,
+        Some(value) => normalize_int_clamp(value, 0.0, 5.0, 2) as u8,
+    };
+    let alpha = match object.get("alpha") {
+        None | Some(serde_json::Value::Null) => current.alpha,
+        Some(value) => normalize_alpha(value, 0.5),
+    };
+    let delta = match object.get("delta") {
+        None | Some(serde_json::Value::Null) => current.delta,
+        Some(value) => normalize_int_clamp(value, 0.0, 100.0, 0),
+    };
+    let num_iterations = match object.get("num_iterations") {
+        None | Some(serde_json::Value::Null) => current.num_iterations,
+        Some(value) => normalize_int_clamp(value, 1.0, 5.0, 1),
+    };
+    SpatialConfig {
+        enabled,
+        hole_filling_radius,
+        alpha,
+        delta,
+        num_iterations,
+    }
 }
 
 impl DepthConfigUpdate {
@@ -114,12 +340,22 @@ impl DepthConfigUpdate {
         };
         let speckle = match self.speckle.as_ref() {
             None | Some(serde_json::Value::Null) => current.speckle,
-            Some(value) => value.as_bool().unwrap_or(false),
+            Some(value) => value.as_bool().unwrap_or(true),
+        };
+        let temporal = match self.temporal.as_ref() {
+            None | Some(serde_json::Value::Null) => current.temporal,
+            Some(value) => merge_temporal(current.temporal, value),
+        };
+        let spatial = match self.spatial.as_ref() {
+            None | Some(serde_json::Value::Null) => current.spatial,
+            Some(value) => merge_spatial(current.spatial, value),
         };
         DepthConfig {
             confidence,
             median,
             speckle,
+            temporal,
+            spatial,
         }
     }
 }
@@ -781,11 +1017,7 @@ impl SessionParts {
         stereo.set_default_profile_preset(StereoPresetMode::Default);
         stereo.set_extended_disparity(false);
         stereo
-            .apply_base_config(
-                depth_config.confidence as i32,
-                depth_config.median.raw(),
-                depth_config.speckle,
-            )
+            .apply_base_config(depth_config.stereo_filter_config())
             .map_err(|e| BuildFailure::new(format!("stereo base config: {e}")))?;
         stereo.set_left_right_check(true);
         stereo.set_subpixel(true);
@@ -1238,19 +1470,27 @@ fn encode_from_frames(
 }
 
 fn apply_depth_config(session: &ActiveSession, config: DepthConfig) {
-    if let Err(error) = session.stereo_node.send_config(
-        &session.config_q,
-        config.confidence as i32,
-        config.median.raw(),
-        config.speckle,
-    ) {
+    if let Err(error) = session
+        .stereo_node
+        .send_config(&session.config_q, config.stereo_filter_config())
+    {
         eprintln!("depth config send error: {error}");
+        return;
     }
     println!(
-        "depth config: confidence={} median={} speckle={}",
+        "depth config: confidence={} median={} speckle={} temporal_enabled={} persistency={} temporal_alpha={} temporal_delta={} spatial_enabled={} hole_filling_radius={} spatial_alpha={} spatial_delta={} spatial_iterations={}",
         config.confidence,
         config.median.as_str(),
-        config.speckle
+        config.speckle,
+        config.temporal.enabled,
+        config.temporal.persistency.as_str(),
+        config.temporal.alpha,
+        config.temporal.delta,
+        config.spatial.enabled,
+        config.spatial.hole_filling_radius,
+        config.spatial.alpha,
+        config.spatial.delta,
+        config.spatial.num_iterations
     );
 }
 
@@ -1457,6 +1697,20 @@ mod tests {
             confidence,
             median,
             speckle,
+            ..Default::default()
+        }
+        .apply(current)
+    }
+
+    fn apply_nested(
+        current: DepthConfig,
+        temporal: Option<serde_json::Value>,
+        spatial: Option<serde_json::Value>,
+    ) -> DepthConfig {
+        DepthConfigUpdate {
+            temporal,
+            spatial,
+            ..Default::default()
         }
         .apply(current)
     }
@@ -1479,11 +1733,187 @@ mod tests {
     }
 
     #[test]
+    fn temporal_persistency_raw_values_and_names_round_trip() {
+        let cases = [
+            (TemporalPersistency::PersistencyOff, 0, "PERSISTENCY_OFF"),
+            (TemporalPersistency::Valid8OutOf8, 1, "VALID_8_OUT_OF_8"),
+            (TemporalPersistency::Valid2InLast3, 2, "VALID_2_IN_LAST_3"),
+            (TemporalPersistency::Valid2InLast4, 3, "VALID_2_IN_LAST_4"),
+            (TemporalPersistency::Valid2OutOf8, 4, "VALID_2_OUT_OF_8"),
+            (TemporalPersistency::Valid1InLast2, 5, "VALID_1_IN_LAST_2"),
+            (TemporalPersistency::Valid1InLast5, 6, "VALID_1_IN_LAST_5"),
+            (TemporalPersistency::Valid1InLast8, 7, "VALID_1_IN_LAST_8"),
+        ];
+        for (mode, raw, name) in cases {
+            assert_eq!(mode.raw(), raw);
+            assert_eq!(mode.as_str(), name);
+            assert_eq!(TemporalPersistency::from_name(name), Some(mode));
+        }
+        assert_eq!(
+            TemporalPersistency::from_name("PERSISTENCY_INDEFINITELY"),
+            None
+        );
+        assert_eq!(TemporalPersistency::default(), TemporalPersistency::Valid2InLast4);
+    }
+
+    #[test]
+    fn depth_config_default_serialization_and_stereo_filter_config() {
+        let config = DepthConfig::default();
+        assert_eq!(
+            serde_json::to_value(config).unwrap(),
+            json!({
+                "confidence": 200,
+                "median": "KERNEL_7x7",
+                "speckle": true,
+                "temporal": {
+                    "enabled": true,
+                    "persistency": "VALID_2_IN_LAST_4",
+                    "alpha": 0.4,
+                    "delta": 0,
+                },
+                "spatial": {
+                    "enabled": false,
+                    "hole_filling_radius": 2,
+                    "alpha": 0.5,
+                    "delta": 0,
+                    "num_iterations": 1,
+                },
+            })
+        );
+        let filters = config.stereo_filter_config();
+        assert_eq!(filters.confidence, 200);
+        assert_eq!(filters.median, 7);
+        assert!(filters.speckle);
+        assert!(filters.temporal_enabled);
+        assert_eq!(filters.temporal_persistency, 3);
+        assert_eq!(filters.temporal_alpha, 0.4);
+        assert_eq!(filters.temporal_delta, 0);
+        assert!(!filters.spatial_enabled);
+        assert_eq!(filters.spatial_hole_filling_radius, 2);
+        assert_eq!(filters.spatial_alpha, 0.5);
+        assert_eq!(filters.spatial_delta, 0);
+        assert_eq!(filters.spatial_num_iterations, 1);
+    }
+
+    #[test]
+    fn depth_config_update_nested_normalization_table() {
+        let current = DepthConfig {
+            confidence: 200,
+            median: MedianFilter::Off,
+            speckle: false,
+            temporal: TemporalConfig {
+                enabled: false,
+                persistency: TemporalPersistency::Valid1InLast8,
+                alpha: 0.65,
+                delta: 12,
+            },
+            spatial: SpatialConfig {
+                enabled: true,
+                hole_filling_radius: 4,
+                alpha: 0.7,
+                delta: 8,
+                num_iterations: 3,
+            },
+        };
+
+        // Omitted nested objects preserve the current values.
+        assert_eq!(apply_nested(current, None, None), current);
+        assert_eq!(
+            apply_nested(current, Some(json!(null)), Some(json!(null))),
+            current
+        );
+
+        // Partial nested objects preserve omitted/null nested fields.
+        assert_eq!(
+            apply_nested(
+                current,
+                Some(json!({"alpha": 0.25, "persistency": null, "enabled": null})),
+                None
+            ),
+            DepthConfig {
+                temporal: TemporalConfig {
+                    enabled: false,
+                    persistency: TemporalPersistency::Valid1InLast8,
+                    alpha: 0.25,
+                    delta: 12,
+                },
+                ..current
+            }
+        );
+        assert_eq!(
+            apply_nested(
+                current,
+                None,
+                Some(json!({"hole_filling_radius": null, "num_iterations": 5}))
+            ),
+            DepthConfig {
+                spatial: SpatialConfig {
+                    hole_filling_radius: 4,
+                    num_iterations: 5,
+                    ..current.spatial
+                },
+                ..current
+            }
+        );
+
+        // Supplied non-object nested values replace that sub-object with defaults.
+        assert_eq!(
+            apply_nested(current, Some(json!("nope")), Some(json!([1, 2]))),
+            DepthConfig {
+                temporal: TemporalConfig::default(),
+                spatial: SpatialConfig::default(),
+                ..current
+            }
+        );
+
+        // Malformed nested values normalize to their documented defaults.
+        let temporal_defaults = DepthConfig {
+            temporal: TemporalConfig::default(),
+            ..current
+        };
+        assert_eq!(
+            apply_nested(
+                current,
+                Some(json!({
+                    "enabled": "yes",
+                    "persistency": "PERSISTENCY_INDEFINITELY",
+                    "alpha": "0.4",
+                    "delta": true
+                })),
+                None
+            ),
+            temporal_defaults
+        );
+        let retained_iterations = current.spatial.num_iterations;
+        assert_eq!(
+            apply_nested(
+                current,
+                None,
+                Some(json!({
+                    "enabled": 1,
+                    "hole_filling_radius": "2",
+                    "alpha": false,
+                    "delta": "bad",
+                    "num_iterations": null
+                }))
+            ),
+            DepthConfig {
+                spatial: SpatialConfig {
+                    num_iterations: retained_iterations,
+                    ..SpatialConfig::default()
+                },
+                ..current
+            }
+        );
+    }
+
+    #[test]
     fn depth_config_update_normalization_table() {
         let current = DepthConfig {
             confidence: 120,
             median: MedianFilter::Off,
             speckle: true,
+            ..Default::default()
         };
 
         // Missing fields preserve the current configuration.
@@ -1545,11 +1975,11 @@ mod tests {
             );
         }
 
-        // Speckle: JSON bool only; anything else falls back to false.
+        // Speckle: JSON bool only; anything else falls back to true.
         assert!(apply(current, None, None, Some(json!(true))).speckle);
         assert!(!apply(current, None, None, Some(json!(false))).speckle);
         for bad in [json!("true"), json!(1), json!(null)] {
-            let expected = if bad.is_null() { current.speckle } else { false };
+            let expected = if bad.is_null() { current.speckle } else { true };
             assert_eq!(
                 apply(current, None, None, Some(bad.clone())).speckle,
                 expected,
@@ -1564,6 +1994,7 @@ mod tests {
                 confidence: 200,
                 median: MedianFilter::Off,
                 speckle: true,
+                ..Default::default()
             }
         );
     }
@@ -1577,11 +2008,13 @@ mod tests {
             confidence: Some(json!(120)),
             median: Some(json!("KERNEL_3x3")),
             speckle: Some(json!(true)),
+            ..Default::default()
         });
         let expected = DepthConfig {
             confidence: 120,
             median: MedianFilter::Kernel3x3,
             speckle: true,
+            ..Default::default()
         };
         assert_eq!(updated, expected);
         assert_eq!(capture.current_depth_config(), expected);
@@ -1594,11 +2027,13 @@ mod tests {
             confidence: Some(json!(255)),
             median: Some(json!("MEDIAN_OFF")),
             speckle: Some(json!(false)),
+            ..Default::default()
         });
         let second_expected = DepthConfig {
             confidence: 255,
             median: MedianFilter::Off,
             speckle: false,
+            ..Default::default()
         };
         assert_eq!(second, second_expected);
         assert_eq!(capture.pending_depth_config(), Some(second_expected));

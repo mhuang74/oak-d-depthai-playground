@@ -21,18 +21,25 @@ host-local.
 - Stereo uses the v3 `Default` preset (the reference density preset equivalent:
   extended disparity off, 3 subpixel bits) and runs the reference filter
   contract at runtime: confidence 0..255, median `MEDIAN_OFF`/`KERNEL_3x3`/`KERNEL_5x5`/
-  `KERNEL_7x7`, and speckle on/off. WebSocket `depth_config` commands update
-  status and send `StereoDepthConfig` to the live stereo `inputConfig` queue;
-  missing or null fields keep their current value, malformed values normalize
-  to reference defaults.
+  `KERNEL_7x7`, speckle on/off, temporal filtering enabled (`VALID_2_IN_LAST_4`,
+  alpha 0.4, delta 0), and spatial filtering disabled (hole-filling radius 2,
+  alpha 0.5, delta 0, 1 iteration). WebSocket `depth_config` commands accept
+  nested `temporal` and `spatial` objects, update status, and send
+  `StereoDepthConfig` to the live stereo `inputConfig` queue; missing or null
+  fields keep their current value, malformed values normalize to reference
+  defaults.
 - Packet: `W3D1 | u32_le header_len | JSON header | depth 160x90 u16_le mm |
   RGB 160x90x3`; depth is 4x4-subsampled from 640x360 RAW16, RGB comes from
   ImageManip at 160x90, and JSON is space-padded to a 4-byte multiple.
 - Browser defaults: enabled, Turbo colormap, line width 1.0, alpha 0.85,
-  background `#0b0d10`, depth 300/5000 mm, grid 96x54, discontinuity 100 mm,
-  max link 600 mm, smoothing 0, FOV 55°, render cap 15 FPS. Render and depth
-  controls, presets, snapshots (PNG/PLY), fullscreen, auto-rotate, and
-  localStorage match `3d_wireframe/host/static/`.
+  background `#0b0d10`, depth 300/5000 mm, grid 96x54, validity hold 2 frames,
+  discontinuity 100 mm, max link 600 mm, smoothing 0, FOV 55°, render cap
+  15 FPS, depth speckle on, temporal filter on, spatial filter off. Valid/invalid
+  presence is held on the 160x90 source grid for `validityHold` absent frames
+  (and the depth thumbnail uses the same stabilized presence), while smoothing
+  only smooths valid depth. Render and depth controls, presets, snapshots
+  (PNG/PLY), fullscreen, auto-rotate, and localStorage match
+  `3d_wireframe/host/static/`.
 - Unsupported in this POC: admin pages, Wi-Fi/HTTP/JPEG storage on the ESP32,
   and compatibility stubs for any omitted feature.
 
@@ -212,7 +219,7 @@ WARNING: listening on all interfaces; the page has no authentication; expose onl
 Connected: <name> | RVC2 | <mxid>
 grid 160x90 stride 4
 SPIOut: spipreview bus 0
-depth config: confidence=200 median=KERNEL_7x7 speckle=false
+depth config: confidence=200 median=KERNEL_7x7 speckle=true temporal_enabled=true persistency=VALID_2_IN_LAST_4 temporal_alpha=0.4 temporal_delta=0 spatial_enabled=false hole_filling_radius=2 spatial_alpha=0.5 spatial_delta=0 spatial_iterations=1
 ```
 
 The page and `/healthz` have **no authentication**. Bind localhost or expose

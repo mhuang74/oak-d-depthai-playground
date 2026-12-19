@@ -62,7 +62,7 @@ HTTP: http://0.0.0.0:8081
 WARNING: listening on all interfaces; the page has no authentication; expose only on a trusted network (Tailscale)
 Connected: <device name> | USB <speed>
 grid 160x90 stride 4
-depth config: confidence=200 median=KERNEL_7x7 speckle=False
+depth config: confidence=200 median=KERNEL_7x7 speckle=True temporal_enabled=True persistency=VALID_2_IN_LAST_4 temporal_alpha=0.4 temporal_delta=0 spatial_enabled=False hole_filling_radius=2 spatial_alpha=0.5 spatial_delta=0 spatial_iterations=1
 ```
 
 Open `http://<tailscale-ip>:8081/` (or `http://localhost:8081/` on this machine). The
@@ -113,9 +113,10 @@ Python 3.12, which the wheel supports.
 | Min depth | `300` mm | 0–10000, step 10 |
 | Max depth | `5000` mm | 100–15000, step 10 |
 | Grid columns | `96` | 32–160, step 1; rows = `max(2, round(cols*90/160))` |
+| Validity hold | `2` frames | 0–5, step 1; held invalid frames on the 160x90 source grid before a cell clears |
 | Discontinuity | `100` mm | 0–2000, step 5 |
 | Max link length | `600` mm | 0–5000, step 10 |
-| Smoothing | `0` | 0–0.9, step 0.05 |
+| Smoothing | `0` | 0–0.9, step 0.05; smooths valid depth only and never clears or masks invalid cells |
 | FOV | `55`° | 20–90 |
 | Auto-rotate | `false` | on/off |
 | Auto-rotate speed | `0.35` rad/s | 0.05–1.5 |
@@ -123,11 +124,25 @@ Python 3.12, which the wheel supports.
 | Show previews | `true` | on/off |
 | Depth confidence | `200` | 0–255 (0 strict, 255 permissive) |
 | Depth median | `KERNEL_7x7` | `MEDIAN_OFF`, `KERNEL_3x3`, `KERNEL_5x5`, `KERNEL_7x7` |
-| Depth speckle | `false` | on/off |
+| Depth speckle | `true` | on/off |
+| Temporal filter | `true` | on/off |
+| Temporal persistency | `VALID_2_IN_LAST_4` | `PERSISTENCY_OFF`, `VALID_8_OUT_OF_8`, `VALID_2_IN_LAST_3`, `VALID_2_IN_LAST_4`, `VALID_2_OUT_OF_8`, `VALID_1_IN_LAST_2`, `VALID_1_IN_LAST_5`, `VALID_1_IN_LAST_8` |
+| Temporal alpha | `0.4` | 0.1–1, step 0.05 |
+| Temporal delta | `0` | 0–100, step 1 |
+| Spatial filter | `false` | on/off |
+| Spatial hole-filling radius | `2` | 0–5, step 1 |
+| Spatial alpha | `0.5` | 0.1–1, step 0.05 |
+| Spatial delta | `0` | 0–100, step 1 |
+| Spatial iterations | `1` | 1–5, step 1 |
 
-Depth confidence/median/speckle are debounced 150 ms and sent to the host as one
-`depth_config` WebSocket message. The config is global: every page adopts it from
-`hello` and the 1 s `/healthz` poll (unless a depth control was edited in the last 500 ms).
+Depth confidence/median/speckle and the temporal/spatial stereo filters are debounced
+150 ms and sent to the host as one `depth_config` WebSocket message with top-level
+confidence/median/speckle plus nested `temporal` (`enabled`, `persistency`, `alpha`,
+`delta`) and `spatial` (`enabled`, `hole_filling_radius`, `alpha`, `delta`,
+`num_iterations`) objects. The config is global: every page adopts it from `hello`
+and the 1 s `/healthz` poll (unless a depth control was edited in the last 500 ms).
+Existing `localStorage` settings are kept; fresh storage or `Reset all` uses the new
+defaults.
 
 ## Endpoints
 
@@ -145,7 +160,7 @@ WebSocket commands:
 | Command | Effect |
 | --- | --- |
 | `{"type":"enable","value":true\|false}` | subscribe/unsubscribe this socket to wireframe packets |
-| `{"type":"depth_config","confidence":n,"median":"KERNEL_7x7","speckle":false}` | update the global depth config; missing fields keep the current value |
+| `{"type":"depth_config","confidence":n,"median":"KERNEL_7x7","speckle":true,"temporal":{"enabled":true,"persistency":"VALID_2_IN_LAST_4","alpha":0.4,"delta":0},"spatial":{"enabled":false,"hole_filling_radius":2,"alpha":0.5,"delta":0,"num_iterations":1}}` | update the global depth config; missing or null fields keep the current value, malformed values normalize to defaults, and invalid nested objects reset that subsection to its defaults |
 | `{"type":"reconnect"}` | rebuild and reopen the DepthAI device |
 
 Wireframe packets are `b"W3D1"` + `<uint32 LE header length>` + a space-padded JSON header
