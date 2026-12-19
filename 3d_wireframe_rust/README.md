@@ -2,34 +2,39 @@
 
 POC-only rebuild of the core path in `3d_wireframe/`: one Rust host owns the
 RVC2 over USB, publishes aligned depth + RGB as `W3D1` packets, serves MJPEG,
-and serves a single fixed-parameter wireframe page. A passive `no_std` Rust
-ESP32-WROOM monitor observes the RVC2's SPI `spipreview` stream and reports
-independent transport summaries over UART0.
+and serves the reference wireframe page with runtime depth configuration and
+presets. A passive `no_std` Rust ESP32-WROOM monitor observes the RVC2's SPI
+`spipreview` stream and reports independent transport summaries over UART0.
 
 The ESP32 monitors only SPI preview activity. Its counters are not proof of
 full pipeline health and it has no control authority: Enable and Reconnect stay
 host-local.
 
-## Behaviour and fixed parameters
+## Behaviour and parameters
 
 - DepthAI v3.12.0 via the vendored `depthai-rs` revision
-  `80b84d470fb3abd72e6520fc453aef4d1c44f73d` with only the SPIOut setter
-  bindings added (`vendor/depthai-rs.patch`). Published `depthai 0.1.3` lacks
-  `CAM_A` alignment/calibration support. v3 supports this board in USB
-  peripheral mode, not standalone `.dap` applications.
-- Depth preset is fixed to `HighDetail` (`"stereo_preset":"HIGH_DETAIL"`). This
-  is not confidence/median/speckle filter parity with the old v2.30.0 Python
-  path. There is no runtime `depth_config` command or status field.
+  `80b84d470fb3abd72e6520fc453aef4d1c44f73d` with SPIOut setters, stereo
+  initial/runtime config helpers, and the USB speed getter added
+  (`vendor/depthai-rs.patch`). Published `depthai 0.1.3` lacks `CAM_A`
+  alignment/calibration support. v3 supports this board in USB peripheral
+  mode, not standalone `.dap` applications.
+- Stereo uses the v3 `Default` preset (the reference density preset equivalent:
+  extended disparity off, 3 subpixel bits) and runs the reference filter
+  contract at runtime: confidence 0..255, median `MEDIAN_OFF`/`KERNEL_3x3`/`KERNEL_5x5`/
+  `KERNEL_7x7`, and speckle on/off. WebSocket `depth_config` commands update
+  status and send `StereoDepthConfig` to the live stereo `inputConfig` queue;
+  missing or null fields keep their current value, malformed values normalize
+  to reference defaults.
 - Packet: `W3D1 | u32_le header_len | JSON header | depth 160x90 u16_le mm |
   RGB 160x90x3`; depth is 4x4-subsampled from 640x360 RAW16, RGB comes from
   ImageManip at 160x90, and JSON is space-padded to a 4-byte multiple.
-- Browser fixed values: enabled, Turbo colormap, line width 1.0, alpha 0.85,
+- Browser defaults: enabled, Turbo colormap, line width 1.0, alpha 0.85,
   background `#0b0d10`, depth 300/5000 mm, grid 96x54, discontinuity 100 mm,
-  max link 600 mm, smoothing 0, FOV 55°, render cap 15 FPS.
-- Unsupported in this POC: sliders/runtime depth configuration, presets or
-  localStorage, points, invalid marks, auto-rotate, fullscreen, PNG/PLY export,
-  admin pages, Wi-Fi/HTTP/JPEG storage on the ESP32, and compatibility stubs
-  for any omitted feature.
+  max link 600 mm, smoothing 0, FOV 55°, render cap 15 FPS. Render and depth
+  controls, presets, snapshots (PNG/PLY), fullscreen, auto-rotate, and
+  localStorage match `3d_wireframe/host/static/`.
+- Unsupported in this POC: admin pages, Wi-Fi/HTTP/JPEG storage on the ESP32,
+  and compatibility stubs for any omitted feature.
 
 ## Host build
 
@@ -206,8 +211,8 @@ HTTP: http://0.0.0.0:8081
 WARNING: listening on all interfaces; the page has no authentication; expose only on a trusted network (Tailscale)
 Connected: <name> | RVC2 | <mxid>
 grid 160x90 stride 4
-depth preset: HIGH_DETAIL
 SPIOut: spipreview bus 0
+depth config: confidence=200 median=KERNEL_7x7 speckle=false
 ```
 
 The page and `/healthz` have **no authentication**. Bind localhost or expose
@@ -215,13 +220,15 @@ only on a trusted network such as a Tailscale tailnet.
 
 Open `http://127.0.0.1:8081/`. Routes:
 
-- `/` — fixed-parameter wireframe page (Enable, Reconnect, HUD, ESP32
-  summary, 640x360 MJPEG preview, 192x108 depth thumbnail).
-- `/ws` — WebSocket hello protocol 1 + binary `W3D1` packets; Origin, when
+- `/` — reference wireframe page (Enable, Reconnect, render/depth controls,
+  presets, PNG/PLY export, HUD with sequence, ESP32 summary, 640x360 MJPEG
+  preview, 192x108 depth thumbnail).
+- `/ws` — WebSocket hello protocol 1 (including `depth_config`) + binary `W3D1`
+  packets and `enable`/`reconnect`/`depth_config` commands; Origin, when
   present, must be HTTP/HTTPS with authority matching `Host` (otherwise 403).
 - `/preview.mjpg` — multipart MJPEG snapshot stream (`boundary=frame`).
-- `/healthz` — host status plus additive `esp32` summary (`Cache-Control:
-  no-store`).
+- `/healthz` — host status (device includes `usb` and `depthai`) plus additive
+  `esp32` summary (`Cache-Control: no-store`).
 
 Inspect:
 

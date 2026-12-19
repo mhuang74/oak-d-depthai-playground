@@ -4,6 +4,7 @@
 #include "depthai/pipeline/node/internal/XLinkOut.hpp"
 #include "depthai/pipeline/node/SPIOut.hpp"
 #include "depthai/build/version.hpp"
+#include "depthai/common/UsbSpeed.hpp"
 #include "depthai/common/ModelType.hpp"
 #include "depthai/common/Point3fRGBA.hpp"
 // DeviceBase::performHealthCheck and depthai/device/HealthCheck.hpp exist from DepthAI-Core v3.8.0 (not in v3.1.0 or v3.4.0).
@@ -753,6 +754,36 @@ DaiDeviceInfo dai_device_get_info(DaiDevice device) {
     return device_ffi("dai_device_get_info", [&]() -> DaiDeviceInfo {
         return new dai::DeviceInfo(shared_device(device)->getDeviceInfo());
     });
+}
+const char* dai_device_get_usb_speed_name(DaiDevice device) {
+    if(!device) {
+        last_error = "dai_device_get_usb_speed_name: null device";
+        return "UNKNOWN";
+    }
+    try {
+        auto dev = static_cast<std::shared_ptr<dai::Device>*>(device);
+        if(!dev->get() || !(*dev)) {
+            last_error = "dai_device_get_usb_speed_name: invalid device";
+            return "UNKNOWN";
+        }
+        switch((*dev)->getUsbSpeed()) {
+            case dai::UsbSpeed::LOW:
+                return "LOW";
+            case dai::UsbSpeed::FULL:
+                return "FULL";
+            case dai::UsbSpeed::HIGH:
+                return "HIGH";
+            case dai::UsbSpeed::SUPER:
+                return "SUPER";
+            case dai::UsbSpeed::SUPER_PLUS:
+                return "SUPER_PLUS";
+            default:
+                return "UNKNOWN";
+        }
+    } catch(const std::exception& e) {
+        last_error = std::string("dai_device_get_usb_speed_name failed: ") + e.what();
+        return "UNKNOWN";
+    }
 }
 DaiDevice dai_device_new() {
     return device_ffi("dai_device_new", []() -> DaiDevice {
@@ -2406,6 +2437,64 @@ void dai_stereo_initial_set_threshold_filter_max_range(DaiNode stereo, int max_r
         s->initialConfig->postProcessing.thresholdFilter.maxRange = max_range;
     } catch(const std::exception& e) {
         last_error = std::string("dai_stereo_initial_set_threshold_filter_max_range failed: ") + e.what();
+    }
+}
+
+void dai_stereo_apply_base_config(DaiNode stereo, int confidence, int median, bool speckle) {
+    if(!stereo) {
+        last_error = "dai_stereo_apply_base_config: null stereo";
+        return;
+    }
+    try {
+        auto s = _dai_as_stereo(stereo);
+        if(!s->initialConfig) {
+            last_error = "dai_stereo_apply_base_config: initialConfig is null";
+            return;
+        }
+        auto& cfg = *s->initialConfig;
+        cfg.setLeftRightCheck(true);
+        cfg.setSubpixel(true);
+        cfg.setSubpixelFractionalBits(3);
+        cfg.setConfidenceThreshold(confidence);
+        cfg.setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
+        cfg.postProcessing.decimationFilter.decimationFactor = 1;
+        cfg.postProcessing.speckleFilter.enable = speckle;
+        cfg.postProcessing.spatialFilter.enable = false;
+        cfg.postProcessing.temporalFilter.enable = false;
+        cfg.postProcessing.thresholdFilter.minRange = 200;
+        cfg.postProcessing.thresholdFilter.maxRange = 10000;
+    } catch(const std::exception& e) {
+        last_error = std::string("dai_stereo_apply_base_config failed: ") + e.what();
+    }
+}
+
+void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue, int confidence, int median, bool speckle) {
+    if(!stereo || !queue) {
+        last_error = "dai_stereo_send_config: null stereo/queue";
+        return;
+    }
+    try {
+        auto s = _dai_as_stereo(stereo);
+        if(!s->initialConfig) {
+            last_error = "dai_stereo_send_config: initialConfig is null";
+            return;
+        }
+        auto q = static_cast<std::shared_ptr<dai::InputQueue>*>(queue);
+        if(!q->get() || !(*q)) {
+            last_error = "dai_stereo_send_config: invalid queue";
+            return;
+        }
+        auto cfg = std::make_shared<dai::StereoDepthConfig>(*s->initialConfig);
+        cfg->setConfidenceThreshold(confidence);
+        cfg->setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
+        cfg->postProcessing.speckleFilter.enable = speckle;
+        // The live node runs with inputAlignTo/camera alignment, whose effective
+        // depthAlign mode is CENTER. A runtime config carrying AUTO is rejected
+        // and leaves the filters unapplied, so pin the matching mode here.
+        cfg->setDepthAlign(dai::StereoDepthConfig::AlgorithmControl::DepthAlign::CENTER);
+        (*q)->send(cfg);
+    } catch(const std::exception& e) {
+        last_error = std::string("dai_stereo_send_config failed: ") + e.what();
     }
 }
 

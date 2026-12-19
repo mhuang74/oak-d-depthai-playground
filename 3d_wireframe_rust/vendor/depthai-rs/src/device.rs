@@ -6,6 +6,7 @@ use std::ffi::CString;
 use std::os::raw::c_int as RawInt;
 
 use crate::common::{CameraBoardSocket, CameraImageOrientation, CameraSensorType};
+use std::ffi::CStr;
 use crate::error::{DepthaiError, Result, clear_error_flag, last_error, take_error_if_any};
 
 pub use crate::device_info::DeviceInfo;
@@ -216,6 +217,18 @@ impl DevicePlatform {
     }
 }
 
+/// DepthAI-Core build version string (`dai::build::VERSION`).
+pub fn build_version() -> String {
+    unsafe {
+        let ptr = depthai::dai_build_version();
+        if ptr.is_null() {
+            String::new()
+        } else {
+            CStr::from_ptr(ptr).to_string_lossy().into_owned()
+        }
+    }
+}
+
 impl Device {
     pub(crate) fn from_handle(handle: DaiDevice) -> Self {
         Self { handle }
@@ -371,6 +384,21 @@ impl Device {
             1 => Ok(DevicePlatform::Rvc3),
             2 => Ok(DevicePlatform::Rvc4),
             _ => Err(last_error("unknown device platform")),
+        }
+    }
+
+    /// USB link speed name: `LOW`, `FULL`, `HIGH`, `SUPER`, `SUPER_PLUS`, or `UNKNOWN`.
+    pub fn usb_speed_name(&self) -> Result<String> {
+        clear_error_flag();
+        let ptr = unsafe { depthai::dai_device_get_usb_speed_name(self.handle) };
+        if ptr.is_null() {
+            return Err(last_error("failed to query device USB speed"));
+        }
+        let name = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+        if let Some(err) = take_error_if_any("failed to query device USB speed") {
+            Err(err)
+        } else {
+            Ok(name)
         }
     }
 

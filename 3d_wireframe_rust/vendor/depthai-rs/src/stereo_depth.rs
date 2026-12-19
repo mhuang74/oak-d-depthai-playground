@@ -2,7 +2,8 @@ use autocxx::c_int;
 use depthai_sys::depthai;
 
 use crate::common::CameraBoardSocket;
-use crate::error::clear_error_flag;
+use crate::error::{Result, clear_error_flag, take_error_if_any};
+use crate::queue::InputQueue;
 
 #[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +29,47 @@ impl StereoDepthNode {
     pub fn set_default_profile_preset(&self, mode: PresetMode) {
         clear_error_flag();
         unsafe { depthai::dai_stereo_set_default_profile_preset(self.node.handle(), c_int(mode as i32)) };
+    }
+
+    /// Apply the reference stereo base configuration to `initialConfig`.
+    ///
+    /// Sets left-right check, subpixel, confidence, median filter and the
+    /// postprocessing filter base state without touching the preset's other
+    /// fields (extended disparity, cost matching).
+    pub fn apply_base_config(&self, confidence: i32, median: i32, speckle: bool) -> Result<()> {
+        clear_error_flag();
+        unsafe {
+            depthai::dai_stereo_apply_base_config(
+                self.node.handle(),
+                c_int(confidence),
+                c_int(median),
+                speckle,
+            )
+        };
+        if let Some(err) = take_error_if_any("failed to apply stereo base config") {
+            Err(err)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Send a runtime `StereoDepthConfig` through a stereo `inputConfig` queue.
+    pub fn send_config(&self, queue: &InputQueue, confidence: i32, median: i32, speckle: bool) -> Result<()> {
+        clear_error_flag();
+        unsafe {
+            depthai::dai_stereo_send_config(
+                self.node.handle(),
+                queue.handle(),
+                c_int(confidence),
+                c_int(median),
+                speckle,
+            )
+        };
+        if let Some(err) = take_error_if_any("failed to send stereo depth config") {
+            Err(err)
+        } else {
+            Ok(())
+        }
     }
 
     pub fn set_left_right_check(&self, enable: bool) {

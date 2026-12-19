@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::capture::{CaptureHandle, FrameGuard, PreviewGuard};
+use crate::capture::{CaptureHandle, DepthConfigUpdate, FrameGuard, PreviewGuard};
 use crate::monitor::Esp32Monitor;
 
 const INDEX_HTML: &[u8] = include_bytes!("../static/index.html");
@@ -191,6 +191,14 @@ fn handle_text(
             None => eprintln!("ws: enable requires a boolean value"),
         },
         Some("reconnect") => capture.request_reconnect(),
+        Some("depth_config") => {
+            let update = DepthConfigUpdate {
+                confidence: object.get("confidence").filter(|value| !value.is_null()).cloned(),
+                median: object.get("median").filter(|value| !value.is_null()).cloned(),
+                speckle: object.get("speckle").filter(|value| !value.is_null()).cloned(),
+            };
+            capture.set_depth_config(update);
+        }
         Some(other) => eprintln!("ws: unknown command {other:?}"),
         None => eprintln!("ws: missing command type"),
     }
@@ -294,7 +302,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-    use crate::capture::{DeviceMeta, Intrinsics};
+    use crate::capture::{DepthConfig, DeviceMeta, Intrinsics, MedianFilter};
     use crate::packet::{FrameView, PacketMeta, encode_packet};
 
     type TestWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -487,7 +495,9 @@ mod tests {
         let hello = read_hello(&mut same).await;
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["protocol"], 1);
-        assert_eq!(hello["stereo_preset"], "HIGH_DETAIL");
+        assert_eq!(hello["depth_config"]["confidence"], 200);
+        assert_eq!(hello["depth_config"]["median"], "KERNEL_7x7");
+        assert_eq!(hello["depth_config"]["speckle"], false);
         same.close(None).await.unwrap();
 
         // Missing origin is allowed.
@@ -704,6 +714,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn depth_config_websocket_updates_status_pending_and_hello() {
+        let capture = CaptureHandle::mock();
+        let monitor = Esp32Monitor::mock();
+        let (addr, server) = spawn_server(capture.clone(), monitor).await;
+
+        let mut socket = connect_ws(addr, None).await;
+        read_hello(&mut socket).await;
+
+        let expect_config = |capture: &CaptureHandle, expected: serde_json::Value, label: &str| {
+            let capture = capture.clone();
+            let expected = expected.clone();
+            let label = label.to_string();
+            async move {
+                assert!(
+                    wait_until(Duration::from_secs(1), || {
+                        serde_json::to_value(capture.health().depth_config)
+                            .is_ok_and(|value| value == expected)
+                    })
+                    .await,
+                    "timed out waiting for depth_config {label}: {}",
+                    serde_json::to_value(capture.health().depth_config).unwrap()
+                );
+            }
+        };
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","confidence":999,"median":"BOGUS","speckle":"yes"}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({"confidence": 255, "median": "KERNEL_7x7", "speckle": false}),
+            "after invalid values",
+        )
+        .await;
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","confidence":120}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({"confidence": 120, "median": "KERNEL_7x7", "speckle": false}),
+            "after confidence only",
+        )
+        .await;
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","median":"KERNEL_3x3","speckle":true}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({"confidence": 120, "median": "KERNEL_3x3", "speckle": true}),
+            "after median and speckle",
+        )
+        .await;
+
+        send_text(
+            &mut socket,
+            r#"{"type":"depth_config","confidence":null,"median":"MEDIAN_OFF"}"#,
+        )
+        .await;
+        expect_config(
+            &capture,
+            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true}),
+            "after null confidence",
+        )
+        .await;
+
+        assert_eq!(
+            capture.pending_depth_config(),
+            Some(DepthConfig {
+                confidence: 120,
+                median: MedianFilter::Off,
+                speckle: true,
+            })
+        );
+
+        let (status, _, body) = http_get(addr, "/healthz").await;
+        assert_eq!(status, 200);
+        let health: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            health["depth_config"],
+            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true})
+        );
+
+        let mut fresh = connect_ws(addr, None).await;
+        let hello = read_hello(&mut fresh).await;
+        assert_eq!(
+            hello["depth_config"],
+            serde_json::json!({"confidence": 120, "median": "MEDIAN_OFF", "speckle": true})
+        );
+        fresh.close(None).await.unwrap();
+        socket.close(None).await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn reconnect_reaches_capture_without_changing_monitor() {
         let capture = CaptureHandle::mock();
         let monitor = Esp32Monitor::mock();
@@ -799,6 +911,8 @@ mod tests {
                 name: "oak-test".to_string(),
                 mxid: "MXID123".to_string(),
                 platform: "RVC2".to_string(),
+                usb: "SUPER".to_string(),
+                depthai: "3.12.0".to_string(),
                 cameras: vec![
                     "CAM_A".to_string(),
                     "CAM_B".to_string(),
@@ -834,7 +948,7 @@ mod tests {
             "device",
             "intrinsics",
             "grid",
-            "stereo_preset",
+            "depth_config",
             "frames_sent",
             "fps",
             "subscribers",
@@ -844,7 +958,9 @@ mod tests {
             assert!(value.get(key).is_some(), "missing {key}");
         }
         assert_eq!(value["state"], "running");
-        assert_eq!(value["stereo_preset"], "HIGH_DETAIL");
+        assert_eq!(value["depth_config"]["confidence"], 200);
+        assert_eq!(value["depth_config"]["median"], "KERNEL_7x7");
+        assert_eq!(value["depth_config"]["speckle"], false);
         assert_eq!(value["frames_sent"], 12);
         assert_eq!(value["fps"], 14.5);
         assert_eq!(value["grid"]["cols"], 160);
@@ -853,12 +969,20 @@ mod tests {
         assert_eq!(value["grid"]["src_w"], 640);
         assert_eq!(value["grid"]["src_h"], 360);
         let device = value["device"].as_object().unwrap();
-        assert_eq!(device.len(), 5);
-        for key in ["name", "mxid", "platform", "cameras", "intrinsics"] {
+        assert_eq!(device.len(), 7);
+        for key in [
+            "name",
+            "mxid",
+            "platform",
+            "usb",
+            "depthai",
+            "cameras",
+            "intrinsics",
+        ] {
             assert!(device.contains_key(key), "device missing {key}");
         }
-        assert!(!device.contains_key("usb"));
-        assert!(!device.contains_key("depthai"));
+        assert_eq!(device["usb"], "SUPER");
+        assert_eq!(device["depthai"], "3.12.0");
 
         let esp32 = value["esp32"].as_object().unwrap();
         assert_eq!(esp32.len(), 3);

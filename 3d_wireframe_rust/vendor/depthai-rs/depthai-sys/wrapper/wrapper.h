@@ -430,6 +430,8 @@ API void dai_detection_parser_set_keypoint_edges_json(DaiNode parser,
 
 // Device helpers
 API int dai_device_get_platform(DaiDevice device);
+// USB speed name of an open device: LOW, FULL, HIGH, SUPER, SUPER_PLUS, or UNKNOWN.
+API const char *dai_device_get_usb_speed_name(DaiDevice device);
 // Returned JSON mirrors std::vector<dai::CameraFeatures>.
 // Caller must free with dai_free_cstring().
 API char *dai_device_get_connected_camera_features_json(DaiDevice device);
@@ -459,6 +461,10 @@ API void dai_stereo_initial_set_left_right_check_threshold(DaiNode stereo,
                                                            int threshold);
 API void dai_stereo_initial_set_threshold_filter_max_range(DaiNode stereo,
                                                            int max_range);
+API void dai_stereo_apply_base_config(DaiNode stereo, int confidence,
+                                      int median, bool speckle);
+API void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue,
+                                int confidence, int median, bool speckle);
 
 // RGBD configuration helpers
 API void dai_rgbd_set_depth_unit(DaiNode rgbd, int depth_unit);

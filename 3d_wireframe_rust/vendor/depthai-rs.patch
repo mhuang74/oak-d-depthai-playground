@@ -1,10 +1,27 @@
 # depthai-rs upstream: https://github.com/groupe-carvi/depthai-rs
 # upstream revision: 80b84d470fb3abd72e6520fc453aef4d1c44f73d
-# local change: SPIOut setStreamName and setBusId bindings only
+# local change: SPIOut setStreamName/setBusId bindings, stereo base/runtime depth config, and device USB speed/build version helpers
 diff -r patch-a/depthai-rs/depthai-sys/src/lib.rs patch-b/depthai-rs/depthai-sys/src/lib.rs
---- patch-a/depthai-rs/depthai-sys/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/src/lib.rs	2026-12-19 07:22:03.077770405 +0800
-@@ -306,6 +306,10 @@
+--- patch-a/depthai-rs/depthai-sys/src/lib.rs	2026-12-20 06:33:25.331301186 +0800
++++ patch-b/depthai-rs/depthai-sys/src/lib.rs	2026-12-20 05:44:48.678598414 +0800
+@@ -219,6 +219,7 @@
+ 
+     // Device helpers
+     generate!("dai::dai_device_get_platform")
++    generate!("dai::dai_device_get_usb_speed_name")
+     generate!("dai::dai_device_get_connected_camera_features_json")
+     generate!("dai::dai_device_set_ir_laser_dot_projector_intensity")
+     generate!("dai::dai_device_set_ir_flood_light_intensity")
+@@ -237,6 +238,8 @@
+     generate!("dai::dai_stereo_set_output_keep_aspect_ratio")
+     generate!("dai::dai_stereo_initial_set_left_right_check_threshold")
+     generate!("dai::dai_stereo_initial_set_threshold_filter_max_range")
++    generate!("dai::dai_stereo_apply_base_config")
++    generate!("dai::dai_stereo_send_config")
+ 
+     // RGBD configuration helpers
+     generate!("dai::dai_rgbd_set_depth_unit")
+@@ -306,6 +309,10 @@
      generate!("dai::dai_video_encoder_set_max_output_frame_size")
      generate!("dai::dai_video_encoder_get_max_output_frame_size")
  
@@ -16,17 +33,121 @@ diff -r patch-a/depthai-rs/depthai-sys/src/lib.rs patch-b/depthai-rs/depthai-sys
      generate!("dai::dai_nn_data_new")
      generate!("dai::dai_nn_data_clone")
 diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp
---- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-19 07:22:03.515771141 +0800
-@@ -2,6 +2,7 @@
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-20 06:33:25.333301188 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-20 06:32:12.934245633 +0800
+@@ -2,7 +2,9 @@
  #include "depthai/depthai.hpp"
  #include "depthai/pipeline/node/internal/XLinkIn.hpp"
  #include "depthai/pipeline/node/internal/XLinkOut.hpp"
 +#include "depthai/pipeline/node/SPIOut.hpp"
  #include "depthai/build/version.hpp"
++#include "depthai/common/UsbSpeed.hpp"
  #include "depthai/common/ModelType.hpp"
  #include "depthai/common/Point3fRGBA.hpp"
-@@ -2578,6 +2579,38 @@
+ // DeviceBase::performHealthCheck and depthai/device/HealthCheck.hpp exist from DepthAI-Core v3.8.0 (not in v3.1.0 or v3.4.0).
+@@ -753,6 +755,36 @@
+         return new dai::DeviceInfo(shared_device(device)->getDeviceInfo());
+     });
+ }
++const char* dai_device_get_usb_speed_name(DaiDevice device) {
++    if(!device) {
++        last_error = "dai_device_get_usb_speed_name: null device";
++        return "UNKNOWN";
++    }
++    try {
++        auto dev = static_cast<std::shared_ptr<dai::Device>*>(device);
++        if(!dev->get() || !(*dev)) {
++            last_error = "dai_device_get_usb_speed_name: invalid device";
++            return "UNKNOWN";
++        }
++        switch((*dev)->getUsbSpeed()) {
++            case dai::UsbSpeed::LOW:
++                return "LOW";
++            case dai::UsbSpeed::FULL:
++                return "FULL";
++            case dai::UsbSpeed::HIGH:
++                return "HIGH";
++            case dai::UsbSpeed::SUPER:
++                return "SUPER";
++            case dai::UsbSpeed::SUPER_PLUS:
++                return "SUPER_PLUS";
++            default:
++                return "UNKNOWN";
++        }
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_device_get_usb_speed_name failed: ") + e.what();
++        return "UNKNOWN";
++    }
++}
+ DaiDevice dai_device_new() {
+     return device_ffi("dai_device_new", []() -> DaiDevice {
+         auto result = dai::DeviceBase::getFirstAvailableDevice();
+@@ -2408,6 +2440,64 @@
+     }
+ }
+ 
++void dai_stereo_apply_base_config(DaiNode stereo, int confidence, int median, bool speckle) {
++    if(!stereo) {
++        last_error = "dai_stereo_apply_base_config: null stereo";
++        return;
++    }
++    try {
++        auto s = _dai_as_stereo(stereo);
++        if(!s->initialConfig) {
++            last_error = "dai_stereo_apply_base_config: initialConfig is null";
++            return;
++        }
++        auto& cfg = *s->initialConfig;
++        cfg.setLeftRightCheck(true);
++        cfg.setSubpixel(true);
++        cfg.setSubpixelFractionalBits(3);
++        cfg.setConfidenceThreshold(confidence);
++        cfg.setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
++        cfg.postProcessing.decimationFilter.decimationFactor = 1;
++        cfg.postProcessing.speckleFilter.enable = speckle;
++        cfg.postProcessing.spatialFilter.enable = false;
++        cfg.postProcessing.temporalFilter.enable = false;
++        cfg.postProcessing.thresholdFilter.minRange = 200;
++        cfg.postProcessing.thresholdFilter.maxRange = 10000;
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_stereo_apply_base_config failed: ") + e.what();
++    }
++}
++
++void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue, int confidence, int median, bool speckle) {
++    if(!stereo || !queue) {
++        last_error = "dai_stereo_send_config: null stereo/queue";
++        return;
++    }
++    try {
++        auto s = _dai_as_stereo(stereo);
++        if(!s->initialConfig) {
++            last_error = "dai_stereo_send_config: initialConfig is null";
++            return;
++        }
++        auto q = static_cast<std::shared_ptr<dai::InputQueue>*>(queue);
++        if(!q->get() || !(*q)) {
++            last_error = "dai_stereo_send_config: invalid queue";
++            return;
++        }
++        auto cfg = std::make_shared<dai::StereoDepthConfig>(*s->initialConfig);
++        cfg->setConfidenceThreshold(confidence);
++        cfg->setMedianFilter(static_cast<dai::StereoDepthConfig::MedianFilter>(median));
++        cfg->postProcessing.speckleFilter.enable = speckle;
++        // The live node runs with inputAlignTo/camera alignment, whose effective
++        // depthAlign mode is CENTER. A runtime config carrying AUTO is rejected
++        // and leaves the filters unapplied, so pin the matching mode here.
++        cfg->setDepthAlign(dai::StereoDepthConfig::AlgorithmControl::DepthAlign::CENTER);
++        (*q)->send(cfg);
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_stereo_send_config failed: ") + e.what();
++    }
++}
++
+ void dai_rgbd_set_depth_unit(DaiNode rgbd, int depth_unit) {
+     if(!rgbd) {
+         last_error = "dai_rgbd_set_depth_unit: null rgbd";
+@@ -2578,6 +2668,38 @@
      }
  }
  
@@ -66,9 +187,29 @@ diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp patch-b/depthai-rs/de
      if(!encoder) {
          last_error = "dai_video_encoder_set_default_profile_preset: null encoder";
 diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h
---- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-19 07:22:03.110770460 +0800
-@@ -508,6 +508,10 @@
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-20 06:33:25.334301189 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-20 05:44:48.657598184 +0800
+@@ -430,6 +430,8 @@
+ 
+ // Device helpers
+ API int dai_device_get_platform(DaiDevice device);
++// USB speed name of an open device: LOW, FULL, HIGH, SUPER, SUPER_PLUS, or UNKNOWN.
++API const char *dai_device_get_usb_speed_name(DaiDevice device);
+ // Returned JSON mirrors std::vector<dai::CameraFeatures>.
+ // Caller must free with dai_free_cstring().
+ API char *dai_device_get_connected_camera_features_json(DaiDevice device);
+@@ -459,6 +461,10 @@
+                                                            int threshold);
+ API void dai_stereo_initial_set_threshold_filter_max_range(DaiNode stereo,
+                                                            int max_range);
++API void dai_stereo_apply_base_config(DaiNode stereo, int confidence,
++                                      int median, bool speckle);
++API void dai_stereo_send_config(DaiNode stereo, DaiInputQueue queue,
++                                int confidence, int median, bool speckle);
+ 
+ // RGBD configuration helpers
+ API void dai_rgbd_set_depth_unit(DaiNode rgbd, int depth_unit);
+@@ -508,6 +514,10 @@
                                                       int max_frame_size);
  API int dai_video_encoder_get_max_output_frame_size(DaiNode encoder);
  
@@ -79,9 +220,61 @@ diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h patch-b/depthai-rs/dept
  // NNData helpers
  API DaiNNData dai_nn_data_new();
  API DaiNNData dai_nn_data_clone(DaiNNData nn_data);
+diff -r patch-a/depthai-rs/src/device.rs patch-b/depthai-rs/src/device.rs
+--- patch-a/depthai-rs/src/device.rs	2026-12-20 05:27:46.000000000 +0800
++++ patch-b/depthai-rs/src/device.rs	2026-12-20 05:44:48.695598600 +0800
+@@ -6,6 +6,7 @@
+ use std::os::raw::c_int as RawInt;
+ 
+ use crate::common::{CameraBoardSocket, CameraImageOrientation, CameraSensorType};
++use std::ffi::CStr;
+ use crate::error::{DepthaiError, Result, clear_error_flag, last_error, take_error_if_any};
+ 
+ pub use crate::device_info::DeviceInfo;
+@@ -216,6 +217,18 @@
+     }
+ }
+ 
++/// DepthAI-Core build version string (`dai::build::VERSION`).
++pub fn build_version() -> String {
++    unsafe {
++        let ptr = depthai::dai_build_version();
++        if ptr.is_null() {
++            String::new()
++        } else {
++            CStr::from_ptr(ptr).to_string_lossy().into_owned()
++        }
++    }
++}
++
+ impl Device {
+     pub(crate) fn from_handle(handle: DaiDevice) -> Self {
+         Self { handle }
+@@ -374,6 +387,21 @@
+         }
+     }
+ 
++    /// USB link speed name: `LOW`, `FULL`, `HIGH`, `SUPER`, `SUPER_PLUS`, or `UNKNOWN`.
++    pub fn usb_speed_name(&self) -> Result<String> {
++        clear_error_flag();
++        let ptr = unsafe { depthai::dai_device_get_usb_speed_name(self.handle) };
++        if ptr.is_null() {
++            return Err(last_error("failed to query device USB speed"));
++        }
++        let name = unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
++        if let Some(err) = take_error_if_any("failed to query device USB speed") {
++            Err(err)
++        } else {
++            Ok(name)
++        }
++    }
++
+     /// Return detailed capabilities for every camera detected by this device.
+     ///
+     /// This mirrors `dai::DeviceBase::getConnectedCameraFeatures()` and includes
 diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
---- patch-a/depthai-rs/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/src/lib.rs	2026-12-19 07:22:03.538771180 +0800
+--- patch-a/depthai-rs/src/lib.rs	2026-12-20 06:33:25.335301190 +0800
++++ patch-b/depthai-rs/src/lib.rs	2026-12-20 05:44:48.717598840 +0800
 @@ -523,6 +523,7 @@
  #[cfg(feature = "rerun")]
  pub mod rerun_host_node;
@@ -90,7 +283,15 @@ diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
  pub mod stereo_depth;
  pub mod threaded_host_node;
  pub mod timestamp;
-@@ -569,6 +570,7 @@
+@@ -533,6 +534,7 @@
+ 
+ pub use device::{
+     CameraFeatures, CameraFov, CameraSensorConfig, Device, DeviceInfo, DevicePlatform, IrDriver,
++    build_version,
+ };
+ pub use device_info::{LinkBandwidth, LinkIssue};
+ pub use pipeline::Pipeline;
+@@ -569,6 +571,7 @@
      RerunHostNode, RerunHostNodeConfig, RerunViewer, RerunWebConfig, create_rerun_host_node,
  };
  pub use rgbd::{DepthUnit, RgbdData, RgbdNode};
@@ -98,6 +299,20 @@ diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
  pub use stereo_depth::{PresetMode as StereoPresetMode, StereoDepthNode};
  pub use threaded_host_node::{ThreadedHostNode, ThreadedHostNodeContext, ThreadedHostNodeImpl};
  pub use timestamp::{DeviceClock, DeviceTimestamp, HostClock, HostTimestamp, MonotonicTimestamp};
+diff -r patch-a/depthai-rs/src/queue.rs patch-b/depthai-rs/src/queue.rs
+--- patch-a/depthai-rs/src/queue.rs	2026-12-20 05:27:46.000000000 +0800
++++ patch-b/depthai-rs/src/queue.rs	2026-12-20 05:44:48.712598786 +0800
+@@ -709,6 +709,10 @@
+         Self { handle }
+     }
+ 
++    pub(crate) fn handle(&self) -> DaiInputQueue {
++        self.handle
++    }
++
+     pub fn send(&self, msg: &Datatype) -> Result<()> {
+         clear_error_flag();
+         unsafe { depthai::dai_input_queue_send(self.handle, msg.handle()) };
 diff -r patch-a/depthai-rs/src/spi_out.rs patch-b/depthai-rs/src/spi_out.rs
 --- patch-a/depthai-rs/src/spi_out.rs	1970-01-01 08:00:00.000000000 +0800
 +++ patch-b/depthai-rs/src/spi_out.rs	2026-12-19 07:22:11.452784460 +0800
@@ -157,3 +372,64 @@ diff -r patch-a/depthai-rs/src/spi_out.rs patch-b/depthai-rs/src/spi_out.rs
 +        self.as_node().input("in")
 +    }
 +}
+diff -r patch-a/depthai-rs/src/stereo_depth.rs patch-b/depthai-rs/src/stereo_depth.rs
+--- patch-a/depthai-rs/src/stereo_depth.rs	2026-12-20 05:27:46.000000000 +0800
++++ patch-b/depthai-rs/src/stereo_depth.rs	2026-12-20 05:44:48.689598534 +0800
+@@ -2,7 +2,8 @@
+ use depthai_sys::depthai;
+ 
+ use crate::common::CameraBoardSocket;
+-use crate::error::clear_error_flag;
++use crate::error::{Result, clear_error_flag, take_error_if_any};
++use crate::queue::InputQueue;
+ 
+ #[repr(i32)]
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -30,6 +31,47 @@
+         unsafe { depthai::dai_stereo_set_default_profile_preset(self.node.handle(), c_int(mode as i32)) };
+     }
+ 
++    /// Apply the reference stereo base configuration to `initialConfig`.
++    ///
++    /// Sets left-right check, subpixel, confidence, median filter and the
++    /// postprocessing filter base state without touching the preset's other
++    /// fields (extended disparity, cost matching).
++    pub fn apply_base_config(&self, confidence: i32, median: i32, speckle: bool) -> Result<()> {
++        clear_error_flag();
++        unsafe {
++            depthai::dai_stereo_apply_base_config(
++                self.node.handle(),
++                c_int(confidence),
++                c_int(median),
++                speckle,
++            )
++        };
++        if let Some(err) = take_error_if_any("failed to apply stereo base config") {
++            Err(err)
++        } else {
++            Ok(())
++        }
++    }
++
++    /// Send a runtime `StereoDepthConfig` through a stereo `inputConfig` queue.
++    pub fn send_config(&self, queue: &InputQueue, confidence: i32, median: i32, speckle: bool) -> Result<()> {
++        clear_error_flag();
++        unsafe {
++            depthai::dai_stereo_send_config(
++                self.node.handle(),
++                queue.handle(),
++                c_int(confidence),
++                c_int(median),
++                speckle,
++            )
++        };
++        if let Some(err) = take_error_if_any("failed to send stereo depth config") {
++            Err(err)
++        } else {
++            Ok(())
++        }
++    }
++
+     pub fn set_left_right_check(&self, enable: bool) {
+         clear_error_flag();
+         unsafe { depthai::dai_stereo_set_left_right_check(self.node.handle(), enable) };
