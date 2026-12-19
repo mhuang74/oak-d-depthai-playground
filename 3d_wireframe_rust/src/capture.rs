@@ -134,17 +134,11 @@ impl Default for TemporalPersistency {
     }
 }
 
-fn serialize_alpha<S: serde::Serializer>(value: &f32, serializer: S) -> Result<S::Ok, S::Error> {
-    let rounded = ((*value as f64) * 10000.0).round() / 10000.0;
-    serializer.serialize_f64(rounded)
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct TemporalConfig {
     pub enabled: bool,
     pub persistency: TemporalPersistency,
-    #[serde(serialize_with = "serialize_alpha")]
-    pub alpha: f32,
+    pub alpha: f64,
     pub delta: i32,
 }
 
@@ -163,8 +157,7 @@ impl Default for TemporalConfig {
 pub struct SpatialConfig {
     pub enabled: bool,
     pub hole_filling_radius: u8,
-    #[serde(serialize_with = "serialize_alpha")]
-    pub alpha: f32,
+    pub alpha: f64,
     pub delta: i32,
     pub num_iterations: i32,
 }
@@ -210,11 +203,11 @@ impl DepthConfig {
             speckle: self.speckle,
             temporal_enabled: self.temporal.enabled,
             temporal_persistency: self.temporal.persistency.raw(),
-            temporal_alpha: self.temporal.alpha,
+            temporal_alpha: self.temporal.alpha as f32,
             temporal_delta: self.temporal.delta,
             spatial_enabled: self.spatial.enabled,
             spatial_hole_filling_radius: self.spatial.hole_filling_radius as i32,
-            spatial_alpha: self.spatial.alpha,
+            spatial_alpha: self.spatial.alpha as f32,
             spatial_delta: self.spatial.delta,
             spatial_num_iterations: self.spatial.num_iterations,
         }
@@ -245,9 +238,9 @@ fn finite_number(value: &serde_json::Value) -> Option<f64> {
     number.is_finite().then_some(number)
 }
 
-fn normalize_alpha(value: &serde_json::Value, default: f32) -> f32 {
+fn normalize_alpha(value: &serde_json::Value, default: f64) -> f64 {
     finite_number(value)
-        .map(|number| number.clamp(0.1, 1.0) as f32)
+        .map(|number| number.clamp(0.1, 1.0))
         .unwrap_or(default)
 }
 
