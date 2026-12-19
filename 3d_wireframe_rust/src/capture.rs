@@ -11,8 +11,8 @@ use depthai::common::{CameraBoardSocket, ImageFrameType, ResizeMode};
 use depthai::output::{Input, Output};
 use depthai::pipeline::Node;
 use depthai::{
-    Colormap, Device, DevicePlatform, ImageManipNode, ImageManipResizeMode, Pipeline, SPIOutNode,
-    StereoDepthNode, StereoPresetMode, VideoEncoderNode, VideoEncoderProfile,
+    Colormap, Device, DevicePlatform, ImageManipNode, ImageManipResizeMode, InputQueue, Pipeline,
+    SPIOutNode, StereoDepthNode, StereoPresetMode, VideoEncoderNode, VideoEncoderProfile,
 };
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -22,7 +22,107 @@ use crate::packet::{
 };
 
 pub const GRID_STRIDE: u32 = 4;
-pub const STEREO_PRESET_NAME: &str = "HIGH_DETAIL";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum MedianFilter {
+    #[serde(rename = "MEDIAN_OFF")]
+    Off,
+    #[serde(rename = "KERNEL_3x3")]
+    Kernel3x3,
+    #[serde(rename = "KERNEL_5x5")]
+    Kernel5x5,
+    #[serde(rename = "KERNEL_7x7")]
+    Kernel7x7,
+}
+
+impl MedianFilter {
+    pub fn raw(self) -> i32 {
+        match self {
+            Self::Off => 0,
+            Self::Kernel3x3 => 3,
+            Self::Kernel5x5 => 5,
+            Self::Kernel7x7 => 7,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "MEDIAN_OFF",
+            Self::Kernel3x3 => "KERNEL_3x3",
+            Self::Kernel5x5 => "KERNEL_5x5",
+            Self::Kernel7x7 => "KERNEL_7x7",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "MEDIAN_OFF" => Some(Self::Off),
+            "KERNEL_3x3" => Some(Self::Kernel3x3),
+            "KERNEL_5x5" => Some(Self::Kernel5x5),
+            "KERNEL_7x7" => Some(Self::Kernel7x7),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct DepthConfig {
+    pub confidence: u8,
+    pub median: MedianFilter,
+    pub speckle: bool,
+}
+
+impl Default for DepthConfig {
+    fn default() -> Self {
+        Self {
+            confidence: 200,
+            median: MedianFilter::Kernel7x7,
+            speckle: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DepthConfigUpdate {
+    pub confidence: Option<serde_json::Value>,
+    pub median: Option<serde_json::Value>,
+    pub speckle: Option<serde_json::Value>,
+}
+
+fn normalize_confidence(value: &serde_json::Value) -> u8 {
+    let Some(number) = value.as_f64() else {
+        return 200;
+    };
+    if !number.is_finite() {
+        return 200;
+    }
+    number.trunc().clamp(0.0, 255.0) as u8
+}
+
+impl DepthConfigUpdate {
+    pub fn apply(self, current: DepthConfig) -> DepthConfig {
+        let confidence = match self.confidence.as_ref() {
+            None | Some(serde_json::Value::Null) => current.confidence,
+            Some(value) => normalize_confidence(value),
+        };
+        let median = match self.median.as_ref() {
+            None | Some(serde_json::Value::Null) => current.median,
+            Some(value) => value
+                .as_str()
+                .and_then(MedianFilter::from_name)
+                .unwrap_or(MedianFilter::Kernel7x7),
+        };
+        let speckle = match self.speckle.as_ref() {
+            None | Some(serde_json::Value::Null) => current.speckle,
+            Some(value) => value.as_bool().unwrap_or(false),
+        };
+        DepthConfig {
+            confidence,
+            median,
+            speckle,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Intrinsics {
@@ -37,6 +137,8 @@ pub struct DeviceMeta {
     pub name: String,
     pub mxid: String,
     pub platform: String,
+    pub usb: String,
+    pub depthai: String,
     pub cameras: Vec<String>,
     pub intrinsics: Intrinsics,
 }
@@ -70,7 +172,7 @@ pub struct Status {
     pub device: Option<DeviceMeta>,
     pub intrinsics: Option<Intrinsics>,
     pub grid: Grid,
-    pub stereo_preset: String,
+    pub depth_config: DepthConfig,
     pub frames_sent: u64,
     pub fps: f64,
     pub subscribers: usize,
@@ -86,7 +188,7 @@ impl Default for Status {
             device: None,
             intrinsics: None,
             grid: Grid::default(),
-            stereo_preset: STEREO_PRESET_NAME.to_string(),
+            depth_config: DepthConfig::default(),
             frames_sent: 0,
             fps: 0.0,
             subscribers: 0,
@@ -103,6 +205,7 @@ struct Shared {
     preview_subscribers: AtomicUsize,
     frames_tx: broadcast::Sender<Bytes>,
     preview_tx: broadcast::Sender<Bytes>,
+    pending_depth_config: Mutex<Option<DepthConfig>>,
     #[cfg(test)]
     reconnect_count: AtomicUsize,
 }
@@ -119,9 +222,31 @@ impl Shared {
             preview_subscribers: AtomicUsize::new(0),
             frames_tx,
             preview_tx,
+            pending_depth_config: Mutex::new(None),
             #[cfg(test)]
             reconnect_count: AtomicUsize::new(0),
         }
+    }
+
+    fn current_depth_config(&self) -> DepthConfig {
+        self.status
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .depth_config
+    }
+
+    fn store_pending_depth_config(&self, config: DepthConfig) {
+        *self
+            .pending_depth_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(config);
+    }
+
+    fn take_pending_depth_config(&self) -> Option<DepthConfig> {
+        self.pending_depth_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
     }
 
     fn write_status<R>(&self, f: impl FnOnce(&mut Status) -> R) -> R {
@@ -267,6 +392,20 @@ impl CaptureHandle {
         self.shared.mark_reconnecting();
     }
 
+    pub fn set_depth_config(&self, update: DepthConfigUpdate) -> DepthConfig {
+        let config = self.shared.write_status(|status| {
+            let next = update.apply(status.depth_config);
+            status.depth_config = next;
+            next
+        });
+        self.shared.store_pending_depth_config(config);
+        config
+    }
+
+    pub fn current_depth_config(&self) -> DepthConfig {
+        self.shared.current_depth_config()
+    }
+
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         let Some(control) = self.control.as_ref() else {
@@ -343,6 +482,15 @@ impl CaptureHandle {
     pub fn set_mock_status(&self, update: impl FnOnce(&mut Status)) {
         self.shared.write_status(update);
     }
+
+    #[cfg(test)]
+    pub fn pending_depth_config(&self) -> Option<DepthConfig> {
+        *self
+            .shared
+            .pending_depth_config
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 }
 
 struct DoneGuard(Arc<(Mutex<bool>, Condvar)>);
@@ -408,6 +556,8 @@ struct SessionParts {
     depth_q: Option<OutputQueue>,
     rgb_q: Option<OutputQueue>,
     preview_q: Option<OutputQueue>,
+    config_q: Option<InputQueue>,
+    stereo_node: Option<StereoDepthNode>,
     outputs: Vec<Output>,
     inputs: Vec<Input>,
     nodes: Vec<Node>,
@@ -419,6 +569,8 @@ struct ActiveSession {
     depth_q: OutputQueue,
     rgb_q: OutputQueue,
     preview_q: OutputQueue,
+    config_q: InputQueue,
+    stereo_node: StereoDepthNode,
     outputs: Vec<Output>,
     inputs: Vec<Input>,
     nodes: Vec<Node>,
@@ -432,6 +584,8 @@ impl ActiveSession {
             depth_q,
             rgb_q,
             preview_q,
+            config_q,
+            stereo_node,
             outputs,
             inputs,
             nodes,
@@ -439,9 +593,11 @@ impl ActiveSession {
         if let Err(error) = pipeline.stop() {
             eprintln!("pipeline stop error: {error}");
         }
+        drop(config_q);
         drop(depth_q);
         drop(rgb_q);
         drop(preview_q);
+        drop(stereo_node);
         drop(outputs);
         drop(inputs);
         drop(nodes);
@@ -461,6 +617,8 @@ impl SessionParts {
             depth_q: None,
             rgb_q: None,
             preview_q: None,
+            config_q: None,
+            stereo_node: None,
             outputs: Vec::new(),
             inputs: Vec::new(),
             nodes: Vec::new(),
@@ -473,9 +631,11 @@ impl SessionParts {
                 eprintln!("pipeline stop error: {error}");
             }
         }
+        drop(self.config_q.take());
         drop(self.depth_q.take());
         drop(self.rgb_q.take());
         drop(self.preview_q.take());
+        drop(self.stereo_node.take());
         let outputs = std::mem::take(&mut self.outputs);
         drop(outputs);
         let inputs = std::mem::take(&mut self.inputs);
@@ -505,14 +665,21 @@ impl SessionParts {
             depth_q: self.depth_q.take().expect("depth queue created"),
             rgb_q: self.rgb_q.take().expect("rgb queue created"),
             preview_q: self.preview_q.take().expect("preview queue created"),
+            config_q: self.config_q.take().expect("config queue created"),
+            stereo_node: self.stereo_node.take().expect("stereo node present"),
             outputs: std::mem::take(&mut self.outputs),
             inputs: std::mem::take(&mut self.inputs),
             nodes: std::mem::take(&mut self.nodes),
         }
     }
 
-    fn build(mut self, fps: f32, align: AlignMode) -> Result<Self, BuildFailure> {
-        if let Err(failure) = self.build_inner(fps, align) {
+    fn build(
+        mut self,
+        fps: f32,
+        align: AlignMode,
+        depth_config: DepthConfig,
+    ) -> Result<Self, BuildFailure> {
+        if let Err(failure) = self.build_inner(fps, align, depth_config) {
             self.teardown();
             return Err(failure);
         }
@@ -532,7 +699,12 @@ impl SessionParts {
         Ok(self)
     }
 
-    fn build_inner(&mut self, fps: f32, align: AlignMode) -> Result<(), BuildFailure> {
+    fn build_inner(
+        &mut self,
+        fps: f32,
+        align: AlignMode,
+        depth_config: DepthConfig,
+    ) -> Result<(), BuildFailure> {
         let device = self.device.as_ref().expect("device present");
         let pipeline = Pipeline::new()
             .with_device(device)
@@ -606,7 +778,15 @@ impl SessionParts {
         let stereo = pipeline
             .create::<StereoDepthNode>()
             .map_err(|e| BuildFailure::new(format!("StereoDepth: {e}")))?;
-        stereo.set_default_profile_preset(StereoPresetMode::HighDetail);
+        stereo.set_default_profile_preset(StereoPresetMode::Default);
+        stereo.set_extended_disparity(false);
+        stereo
+            .apply_base_config(
+                depth_config.confidence as i32,
+                depth_config.median.raw(),
+                depth_config.speckle,
+            )
+            .map_err(|e| BuildFailure::new(format!("stereo base config: {e}")))?;
         stereo.set_left_right_check(true);
         stereo.set_subpixel(true);
         stereo.set_output_size(SRC_W as i32, SRC_H as i32);
@@ -734,6 +914,20 @@ impl SessionParts {
             .map_err(|e| BuildFailure::new(format!("preview queue: {e}")))?;
         self.preview_q = Some(preview_q);
 
+        let config_input = stereo
+            .as_node()
+            .input("inputConfig")
+            .map_err(|e| BuildFailure::new(format!("stereo inputConfig: {e}")))?;
+        config_input
+            .set_blocking(false)
+            .map_err(|e| BuildFailure::new(format!("stereo inputConfig blocking: {e}")))?;
+        let config_q = config_input
+            .create_input_queue(4, false)
+            .map_err(|e| BuildFailure::new(format!("stereo config queue: {e}")))?;
+        self.inputs.push(config_input);
+        self.config_q = Some(config_q);
+        self.stereo_node = Some(stereo);
+
         Ok(())
     }
 }
@@ -802,6 +996,10 @@ fn device_metadata(device: &Device) -> Result<DeviceMeta, String> {
     let info = device.info().map_err(|e| format!("device info: {e}"))?;
     let name = info.name().to_string();
     let mxid = info.device_id().to_string();
+    let usb = device
+        .usb_speed_name()
+        .map_err(|e| format!("device USB speed: {e}"))?;
+    let depthai = depthai::build_version();
 
     let calibration = device
         .read_calibration()
@@ -820,6 +1018,8 @@ fn device_metadata(device: &Device) -> Result<DeviceMeta, String> {
         name,
         mxid,
         platform: platform_name.to_string(),
+        usb,
+        depthai,
         cameras,
         intrinsics,
     })
@@ -869,8 +1069,9 @@ fn check_after_blocking(
 }
 
 fn attempt_session(shared: &Shared, fps: f32) -> Result<(ActiveSession, DeviceMeta), Abort> {
+    let depth_config = shared.current_depth_config();
     let (device, meta) = open_verified_device(shared)?;
-    match SessionParts::new(device).build(fps, AlignMode::InputAlignTo) {
+    match SessionParts::new(device).build(fps, AlignMode::InputAlignTo, depth_config) {
         Ok(parts) => {
             let session = check_after_blocking(shared, parts.into_active())?;
             Ok((session, meta))
@@ -887,7 +1088,7 @@ fn attempt_session(shared: &Shared, fps: f32) -> Result<(ActiveSession, DeviceMe
                     "inputAlignTo was rejected at pipeline start; retrying once with CAM_A depth_align"
                 );
                 let (device, meta) = open_verified_device(shared)?;
-                match SessionParts::new(device).build(fps, AlignMode::DepthAlignCamA) {
+                match SessionParts::new(device).build(fps, AlignMode::DepthAlignCamA, depth_config) {
                     Ok(parts) => {
                         let session = check_after_blocking(shared, parts.into_active())?;
                         Ok((session, meta))
@@ -1036,6 +1237,23 @@ fn encode_from_frames(
     .map_err(|e| e.to_string())
 }
 
+fn apply_depth_config(session: &ActiveSession, config: DepthConfig) {
+    if let Err(error) = session.stereo_node.send_config(
+        &session.config_q,
+        config.confidence as i32,
+        config.median.raw(),
+        config.speckle,
+    ) {
+        eprintln!("depth config send error: {error}");
+    }
+    println!(
+        "depth config: confidence={} median={} speckle={}",
+        config.confidence,
+        config.median.as_str(),
+        config.speckle
+    );
+}
+
 fn run_loop(
     shared: &Shared,
     session: &ActiveSession,
@@ -1045,6 +1263,7 @@ fn run_loop(
     newest: &mut NewestFrames,
 ) -> LoopOutcome {
     let started = Instant::now();
+    apply_depth_config(session, shared.current_depth_config());
     let mut last_frame_error_log: Option<Instant> = None;
     let mut last_reported_fps: Option<f64> = None;
 
@@ -1054,6 +1273,10 @@ fn run_loop(
         }
         if shared.reconnect.swap(false, Ordering::SeqCst) {
             return LoopOutcome::Reconnect;
+        }
+
+        if let Some(config) = shared.take_pending_depth_config() {
+            apply_depth_config(session, config);
         }
 
         let (new_depth, depth_replaced) = match drain_queue(&session.depth_q) {
@@ -1168,7 +1391,6 @@ fn capture_thread_main(shared: Arc<Shared>, fps: f32) {
                 shared.mark_running(&meta);
                 println!("Connected: {connect_name} | RVC2 | {connect_mxid}");
                 println!("grid {GRID_W}x{GRID_H} stride {GRID_STRIDE}");
-                println!("depth preset: {STEREO_PRESET_NAME}");
                 println!("SPIOut: spipreview bus 0");
 
                 let mut newest = NewestFrames::new();
@@ -1218,4 +1440,168 @@ fn capture_thread_main(shared: Arc<Shared>, fps: f32) {
         }
     }
     shared.mark_stopped();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn apply(
+        current: DepthConfig,
+        confidence: Option<serde_json::Value>,
+        median: Option<serde_json::Value>,
+        speckle: Option<serde_json::Value>,
+    ) -> DepthConfig {
+        DepthConfigUpdate {
+            confidence,
+            median,
+            speckle,
+        }
+        .apply(current)
+    }
+
+    #[test]
+    fn median_filter_raw_values_and_names_round_trip() {
+        let cases = [
+            (MedianFilter::Off, 0, "MEDIAN_OFF"),
+            (MedianFilter::Kernel3x3, 3, "KERNEL_3x3"),
+            (MedianFilter::Kernel5x5, 5, "KERNEL_5x5"),
+            (MedianFilter::Kernel7x7, 7, "KERNEL_7x7"),
+        ];
+        for (median, raw, name) in cases {
+            assert_eq!(median.raw(), raw);
+            assert_eq!(median.as_str(), name);
+            assert_eq!(MedianFilter::from_name(name), Some(median));
+        }
+        assert_eq!(MedianFilter::from_name("bogus"), None);
+        assert_eq!(MedianFilter::from_name("KERNEL_3X3"), None);
+    }
+
+    #[test]
+    fn depth_config_update_normalization_table() {
+        let current = DepthConfig {
+            confidence: 120,
+            median: MedianFilter::Off,
+            speckle: true,
+        };
+
+        // Missing fields preserve the current configuration.
+        assert_eq!(apply(current, None, None, None), current);
+        // JSON null also preserves the current configuration.
+        assert_eq!(
+            apply(current, Some(json!(null)), Some(json!(null)), Some(json!(null))),
+            current
+        );
+
+        // Confidence: finite numbers are truncated toward zero and clamped.
+        assert_eq!(
+            apply(current, Some(json!(42.9)), None, None).confidence,
+            42
+        );
+        assert_eq!(
+            apply(current, Some(json!(-0.9)), None, None).confidence,
+            0
+        );
+        assert_eq!(
+            apply(current, Some(json!(-5)), None, None).confidence,
+            0
+        );
+        assert_eq!(
+            apply(current, Some(json!(999)), None, None).confidence,
+            255
+        );
+        // Non-numeric and non-finite confidence falls back to the default 200.
+        for bad in [
+            json!("120"),
+            json!(true),
+            json!([120]),
+            json!({"value": 120}),
+        ] {
+            assert_eq!(
+                apply(current, Some(bad.clone()), None, None).confidence,
+                200,
+                "confidence value {bad}"
+            );
+        }
+
+        // Median: exact names only; anything else falls back to KERNEL_7x7.
+        for (name, expected) in [
+            ("MEDIAN_OFF", MedianFilter::Off),
+            ("KERNEL_3x3", MedianFilter::Kernel3x3),
+            ("KERNEL_5x5", MedianFilter::Kernel5x5),
+            ("KERNEL_7x7", MedianFilter::Kernel7x7),
+        ] {
+            assert_eq!(
+                apply(current, None, Some(json!(name)), None).median,
+                expected
+            );
+        }
+        for bad in [json!("bogus"), json!(3), json!(true), json!(["KERNEL_3x3"])] {
+            assert_eq!(
+                apply(current, None, Some(bad.clone()), None).median,
+                MedianFilter::Kernel7x7,
+                "median value {bad}"
+            );
+        }
+
+        // Speckle: JSON bool only; anything else falls back to false.
+        assert!(apply(current, None, None, Some(json!(true))).speckle);
+        assert!(!apply(current, None, None, Some(json!(false))).speckle);
+        for bad in [json!("true"), json!(1), json!(null)] {
+            let expected = if bad.is_null() { current.speckle } else { false };
+            assert_eq!(
+                apply(current, None, None, Some(bad.clone())).speckle,
+                expected,
+                "speckle value {bad}"
+            );
+        }
+
+        // Updating one field preserves the others.
+        assert_eq!(
+            apply(current, Some(json!(200)), None, None),
+            DepthConfig {
+                confidence: 200,
+                median: MedianFilter::Off,
+                speckle: true,
+            }
+        );
+    }
+
+    #[test]
+    fn set_depth_config_updates_status_and_pending_without_device() {
+        let capture = CaptureHandle::mock();
+        assert_eq!(capture.current_depth_config(), DepthConfig::default());
+
+        let updated = capture.set_depth_config(DepthConfigUpdate {
+            confidence: Some(json!(120)),
+            median: Some(json!("KERNEL_3x3")),
+            speckle: Some(json!(true)),
+        });
+        let expected = DepthConfig {
+            confidence: 120,
+            median: MedianFilter::Kernel3x3,
+            speckle: true,
+        };
+        assert_eq!(updated, expected);
+        assert_eq!(capture.current_depth_config(), expected);
+        assert_eq!(capture.health().depth_config, expected);
+        assert_eq!(capture.pending_depth_config(), Some(expected));
+        assert_eq!(capture.health().state, "starting");
+
+        // Latest pending config wins without a device.
+        let second = capture.set_depth_config(DepthConfigUpdate {
+            confidence: Some(json!(255)),
+            median: Some(json!("MEDIAN_OFF")),
+            speckle: Some(json!(false)),
+        });
+        let second_expected = DepthConfig {
+            confidence: 255,
+            median: MedianFilter::Off,
+            speckle: false,
+        };
+        assert_eq!(second, second_expected);
+        assert_eq!(capture.pending_depth_config(), Some(second_expected));
+        assert_eq!(capture.health().depth_config, second_expected);
+    }
 }

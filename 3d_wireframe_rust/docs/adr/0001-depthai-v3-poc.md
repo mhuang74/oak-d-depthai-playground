@@ -2,7 +2,8 @@
 
 ## Status
 
-Accepted for the wireframe POC.
+Accepted for the wireframe POC; amended 2026-12-20 to add runtime stereo depth
+configuration and USB metadata.
 
 ## Context
 
@@ -19,9 +20,9 @@ The accepted dependency is therefore the `depthai-rs` source at revision
 `80b84d470fb3abd72e6520fc453aef4d1c44f73d` from
 `https://github.com/groupe-carvi/depthai-rs`, vendored under `vendor/depthai-rs` with
 its MIT license preserved and selected with the `v3-12-0` feature (DepthAI-Core
-v3.12.0). The vendored change is limited to the two `SPIOut` setters recorded in
-`vendor/depthai-rs.patch`; DepthAI-Core, its build options, and every other binding
-remain upstream.
+v3.12.0). The vendored changes in `vendor/depthai-rs.patch` add the `SPIOut`
+setters, stereo `initialConfig`/`StereoDepthConfig` helpers, and the USB speed
+getter; DepthAI-Core, its build options, and every other binding remain upstream.
 
 ## Decisions
 
@@ -35,11 +36,12 @@ remain upstream.
 - **USB peripheral mode only.** The pinned revision supports this board with a
   host-uploaded pipeline over USB. Standalone `.dap` applications on the NOR flash are
   not supported by this revision and are out of scope; the RVC2 stays in USB boot mode.
-- **`HighDetail` stereo preset, no v2 filter parity claim.** The graph calls
-  `StereoDepthNode::set_default_profile_preset(StereoPresetMode::HighDetail)`,
-  `set_left_right_check(true)`, and `set_subpixel(true)`. This is a deliberate POC
-  configuration. It is not claimed equivalent to the Python reference's 2.30.0
-  confidence/median/speckle filters, and runtime depth configuration is excluded.
+- **`Default` initial preset with runtime depth configuration.** The graph calls
+  `StereoDepthNode::set_default_profile_preset(StereoPresetMode::Default)`,
+  `set_extended_disparity(false)`, `set_left_right_check(true)`, and
+  `set_subpixel(true)`, then applies the normalized confidence/median/speckle
+  settings to `initialConfig`. Runtime `depth_config` commands send the same filter
+  settings through `StereoDepthConfig` on the stereo `inputConfig` queue.
 - **Alignment fallback is single-shot.** The graph links CAM_A RGB888i to
   `StereoDepth::inputAlignTo`. If RVC2 rejects that link at pipeline start, the host
   tears down the session and builds one fresh fallback pipeline that calls

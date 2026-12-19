@@ -219,6 +219,7 @@ include_cpp! {
 
     // Device helpers
     generate!("dai::dai_device_get_platform")
+    generate!("dai::dai_device_get_usb_speed_name")
     generate!("dai::dai_device_get_connected_camera_features_json")
     generate!("dai::dai_device_set_ir_laser_dot_projector_intensity")
     generate!("dai::dai_device_set_ir_flood_light_intensity")
@@ -237,6 +238,8 @@ include_cpp! {
     generate!("dai::dai_stereo_set_output_keep_aspect_ratio")
     generate!("dai::dai_stereo_initial_set_left_right_check_threshold")
     generate!("dai::dai_stereo_initial_set_threshold_filter_max_range")
+    generate!("dai::dai_stereo_apply_base_config")
+    generate!("dai::dai_stereo_send_config")
 
     // RGBD configuration helpers
     generate!("dai::dai_rgbd_set_depth_unit")

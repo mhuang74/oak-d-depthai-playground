@@ -709,6 +709,10 @@ impl InputQueue {
         Self { handle }
     }
 
+    pub(crate) fn handle(&self) -> DaiInputQueue {
+        self.handle
+    }
+
     pub fn send(&self, msg: &Datatype) -> Result<()> {
         clear_error_flag();
         unsafe { depthai::dai_input_queue_send(self.handle, msg.handle()) };
