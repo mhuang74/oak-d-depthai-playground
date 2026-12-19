@@ -90,6 +90,14 @@ The ESP32's own WiFi network, started when a configured station network has supp
 for 30 seconds; it stays up after a later station connection.
 _Avoid_: AP fallback, fallback mode
 
+**Monitor**:
+The ESP32-WROOM role that observes the RVC2's SPI preview and reports its transport activity; it does not control the pipeline.
+_Avoid_: controller.
+
+**Summary**:
+A periodic report of SPI preview activity and integrity counters. It is evidence for that stream only, not proof of full pipeline health.
+_Avoid_: device health, pipeline proof.
+
 ## 3D wireframe
 
 **Depth map**:

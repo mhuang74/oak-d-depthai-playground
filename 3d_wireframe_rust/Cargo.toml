@@ -1,0 +1,31 @@
+[package]
+name = "oak3d"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+exclude = ["esp32/"]
+
+[[bin]]
+name = "oak3d"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+tokio = { version = "=1.54.2", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+async-stream = "=0.3.6"
+libc = "=0.2.191"
+# Vendored upstream revision: 80b84d470fb3abd72e6520fc453aef4d1c44f73d
+depthai = { path = "vendor/depthai-rs", features = ["v3-12-0"] }
+
+[dev-dependencies]
+tokio-tungstenite = "=0.29.0"
+futures-util = "=0.3.34"
+
+[profile.release]
+opt-level = "z"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
