@@ -1,0 +1,4 @@
+**/target
+.git
+reports/screenshots
+esp32/oak3d-esp32.bin

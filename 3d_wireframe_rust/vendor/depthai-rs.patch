@@ -1,0 +1,159 @@
+# depthai-rs upstream: https://github.com/groupe-carvi/depthai-rs
+# upstream revision: 80b84d470fb3abd72e6520fc453aef4d1c44f73d
+# local change: SPIOut setStreamName and setBusId bindings only
+diff -r patch-a/depthai-rs/depthai-sys/src/lib.rs patch-b/depthai-rs/depthai-sys/src/lib.rs
+--- patch-a/depthai-rs/depthai-sys/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
++++ patch-b/depthai-rs/depthai-sys/src/lib.rs	2026-12-19 07:22:03.077770405 +0800
+@@ -306,6 +306,10 @@
+     generate!("dai::dai_video_encoder_set_max_output_frame_size")
+     generate!("dai::dai_video_encoder_get_max_output_frame_size")
+ 
++    // SPIOut helpers
++    generate!("dai::dai_spi_out_set_stream_name")
++    generate!("dai::dai_spi_out_set_bus_id")
++
+     // NNData helpers
+     generate!("dai::dai_nn_data_new")
+     generate!("dai::dai_nn_data_clone")
+diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-11-15 09:00:34.000000000 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-19 07:22:03.515771141 +0800
+@@ -2,6 +2,7 @@
+ #include "depthai/depthai.hpp"
+ #include "depthai/pipeline/node/internal/XLinkIn.hpp"
+ #include "depthai/pipeline/node/internal/XLinkOut.hpp"
++#include "depthai/pipeline/node/SPIOut.hpp"
+ #include "depthai/build/version.hpp"
+ #include "depthai/common/ModelType.hpp"
+ #include "depthai/common/Point3fRGBA.hpp"
+@@ -2578,6 +2579,38 @@
+     }
+ }
+ 
++static inline dai::node::SPIOut* _dai_as_spi_out(DaiNode spi_out) {
++    return static_cast<dai::node::SPIOut*>(spi_out);
++}
++
++void dai_spi_out_set_stream_name(DaiNode spi_out, const char* name) {
++    if(!spi_out) {
++        last_error = "dai_spi_out_set_stream_name: null spi_out";
++        return;
++    }
++    if(!name) {
++        last_error = "dai_spi_out_set_stream_name: null name";
++        return;
++    }
++    try {
++        _dai_as_spi_out(spi_out)->setStreamName(std::string(name));
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_spi_out_set_stream_name failed: ") + e.what();
++    }
++}
++
++void dai_spi_out_set_bus_id(DaiNode spi_out, int bus_id) {
++    if(!spi_out) {
++        last_error = "dai_spi_out_set_bus_id: null spi_out";
++        return;
++    }
++    try {
++        _dai_as_spi_out(spi_out)->setBusId(bus_id);
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_spi_out_set_bus_id failed: ") + e.what();
++    }
++}
++
+ void dai_video_encoder_set_default_profile_preset(DaiNode encoder, float fps, int profile) {
+     if(!encoder) {
+         last_error = "dai_video_encoder_set_default_profile_preset: null encoder";
+diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-11-15 09:00:34.000000000 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-19 07:22:03.110770460 +0800
+@@ -508,6 +508,10 @@
+                                                      int max_frame_size);
+ API int dai_video_encoder_get_max_output_frame_size(DaiNode encoder);
+ 
++// SPIOut node helpers
++API void dai_spi_out_set_stream_name(DaiNode spi_out, const char *name);
++API void dai_spi_out_set_bus_id(DaiNode spi_out, int bus_id);
++
+ // NNData helpers
+ API DaiNNData dai_nn_data_new();
+ API DaiNNData dai_nn_data_clone(DaiNNData nn_data);
+diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
+--- patch-a/depthai-rs/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
++++ patch-b/depthai-rs/src/lib.rs	2026-12-19 07:22:03.538771180 +0800
+@@ -523,6 +523,7 @@
+ #[cfg(feature = "rerun")]
+ pub mod rerun_host_node;
+ pub mod rgbd;
++pub mod spi_out;
+ pub mod stereo_depth;
+ pub mod threaded_host_node;
+ pub mod timestamp;
+@@ -569,6 +570,7 @@
+     RerunHostNode, RerunHostNodeConfig, RerunViewer, RerunWebConfig, create_rerun_host_node,
+ };
+ pub use rgbd::{DepthUnit, RgbdData, RgbdNode};
++pub use spi_out::SPIOutNode;
+ pub use stereo_depth::{PresetMode as StereoPresetMode, StereoDepthNode};
+ pub use threaded_host_node::{ThreadedHostNode, ThreadedHostNodeContext, ThreadedHostNodeImpl};
+ pub use timestamp::{DeviceClock, DeviceTimestamp, HostClock, HostTimestamp, MonotonicTimestamp};
+diff -r patch-a/depthai-rs/src/spi_out.rs patch-b/depthai-rs/src/spi_out.rs
+--- patch-a/depthai-rs/src/spi_out.rs	1970-01-01 08:00:00.000000000 +0800
++++ patch-b/depthai-rs/src/spi_out.rs	2026-12-19 07:22:11.452784460 +0800
+@@ -0,0 +1,55 @@
++use std::ffi::CString;
++
++use autocxx::c_int;
++
++use depthai_sys::depthai;
++
++use crate::error::{DepthaiError, Result, clear_error_flag, take_error_if_any};
++use crate::output::Input;
++
++/// Safe wrapper around `dai::node::SPIOut`.
++///
++/// Construct from a registered node with [`SPIOutNode::new`] after
++/// `pipeline.create_node("dai::node::SPIOut")`.
++#[crate::native_node_wrapper(
++    native = "dai::node::SPIOut"
++)]
++pub struct SPIOutNode {
++    node: crate::pipeline::Node,
++}
++
++impl SPIOutNode {
++    /// Wrap a node created via `pipeline.create_node("dai::node::SPIOut")`.
++    pub fn new(node: crate::pipeline::Node) -> Self {
++        Self { node }
++    }
++
++    /// SPIs send on the stream name (`dai::node::SPIOut::setStreamName`).
++    pub fn set_stream_name(&self, name: &str) -> Result<()> {
++        let name = CString::new(name)
++            .map_err(|_| DepthaiError::new("SPIOut stream name contains a NUL byte"))?;
++        clear_error_flag();
++        unsafe { depthai::dai_spi_out_set_stream_name(self.node.handle(), name.as_ptr()) };
++        if let Some(err) = take_error_if_any("failed to set SPIOut stream name") {
++            Err(err)
++        } else {
++            Ok(())
++        }
++    }
++
++    /// Select the SPI bus (`dai::node::SPIOut::setBusId`).
++    pub fn set_bus_id(&self, bus_id: i32) -> Result<()> {
++        clear_error_flag();
++        unsafe { depthai::dai_spi_out_set_bus_id(self.node.handle(), c_int(bus_id)) };
++        if let Some(err) = take_error_if_any("failed to set SPIOut bus id") {
++            Err(err)
++        } else {
++            Ok(())
++        }
++    }
++
++    /// The node's input port, named `"in"` in DepthAI.
++    pub fn input(&self) -> Result<Input> {
++        self.as_node().input("in")
++    }
++}

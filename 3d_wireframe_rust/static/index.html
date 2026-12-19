@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OAK-D-IoT 3D wireframe — Rust POC</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="topbar">
+  <h1>OAK-D-IoT 3D wireframe — Rust POC</h1>
+  <label class="switch" for="enable">
+    <input type="checkbox" id="enable" checked>
+    <span>Enable</span>
+  </label>
+  <button type="button" id="reconnect">Reconnect</button>
+  <span id="state-badge" class="badge starting">starting</span>
+</header>
+
+<main id="stage">
+  <canvas id="view"></canvas>
+
+  <div id="hud">
+    <span>receive fps</span><span id="hud-recv">0.0</span>
+    <span>seq</span><span id="hud-seq">-</span>
+    <span>valid vertices</span><span id="hud-vertices">0</span>
+    <span>links</span><span id="hud-links">0</span>
+    <span>coverage</span><span id="hud-coverage">0.0%</span>
+    <span>dropped</span><span id="hud-dropped">0</span>
+  </div>
+
+  <div id="status">
+    <div id="status-error" class="error"></div>
+    <div id="status-frame-error" class="error"></div>
+    <div id="status-message" class="note"></div>
+  </div>
+
+  <aside id="side">
+    <section>
+      <h2>ESP32 monitor</h2>
+      <p id="esp32-summary">ESP32 offline</p>
+      <p class="note">SPI preview stream only; not full pipeline health.</p>
+    </section>
+
+    <section>
+      <h2>Device</h2>
+      <dl id="device">
+        <dt>name</dt><dd id="dev-name">-</dd>
+        <dt>mxid</dt><dd id="dev-mxid">-</dd>
+        <dt>cameras</dt><dd id="dev-cameras">-</dd>
+        <dt>grid</dt><dd id="dev-grid">-</dd>
+        <dt>intrinsics</dt><dd id="dev-intrinsics">-</dd>
+      </dl>
+    </section>
+
+    <section>
+      <h2>Previews</h2>
+      <img id="color-preview" width="640" height="360" alt="Color preview">
+      <canvas id="depth-preview" width="192" height="108" aria-label="Depth preview"></canvas>
+    </section>
+  </aside>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
