@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OAK-D-IoT 3D wireframe</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="topbar">
+  <h1>OAK-D-IoT 3D wireframe</h1>
+  <label class="switch" for="param-enabled">
+    <input type="checkbox" id="param-enabled" data-param="enabled">
+    <span>Wireframe</span>
+  </label>
+  <span id="state-badge" class="badge starting">starting</span>
+  <span class="spacer"></span>
+  <button type="button" id="btn-fullscreen">Fullscreen</button>
+  <button type="button" id="btn-controls">Controls</button>
+</header>
+
+<main id="stage">
+  <canvas id="view"></canvas>
+
+  <div id="hud">
+    <span>state</span><span id="hud-state">starting</span>
+    <span>receive fps</span><span id="hud-recv">0.0</span>
+    <span>seq</span><span id="hud-seq">-</span>
+    <span>render fps</span><span id="hud-render">0.0</span>
+    <span>vertices</span><span id="hud-vertices">0</span>
+    <span>links</span><span id="hud-links">0</span>
+    <span>coverage</span><span id="hud-coverage">0.0%</span>
+    <span>invalid</span><span id="hud-invalid">0</span>
+    <span>dropped</span><span id="hud-dropped">0</span>
+    <span>sync</span><span id="hud-sync">-</span>
+    <span>held</span><span id="hud-held">0</span>
+  </div>
+
+  <div id="previews">
+    <img id="color-preview" alt="Color preview">
+    <canvas id="depth-preview" width="192" height="108" aria-label="Depth preview"></canvas>
+  </div>
+
+  <aside id="panel">
+    <section>
+      <h2>Render</h2>
+      <div class="row">
+        <label for="param-colormap">Colormap</label>
+        <select id="param-colormap" data-param="colormap">
+          <option value="turbo">turbo</option>
+          <option value="viridis">viridis</option>
+          <option value="gray">gray</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="param-lineWidth">Line width</label>
+        <input type="range" id="param-lineWidth" data-param="lineWidth" min="0.25" max="4" step="0.25">
+        <span class="value" id="value-lineWidth">1</span>
+      </div>
+      <div class="row">
+        <label for="param-lineAlpha">Line alpha</label>
+        <input type="range" id="param-lineAlpha" data-param="lineAlpha" min="0.1" max="1" step="0.05">
+        <span class="value" id="value-lineAlpha">0.85</span>
+      </div>
+      <div class="row">
+        <label for="param-showPoints">Show points</label>
+        <input type="checkbox" id="param-showPoints" data-param="showPoints">
+      </div>
+      <div class="row">
+        <label for="param-pointSize">Point size</label>
+        <input type="range" id="param-pointSize" data-param="pointSize" min="1" max="4" step="0.5">
+        <span class="value" id="value-pointSize">1.5</span>
+      </div>
+      <div class="row">
+        <label for="param-showInvalid">Show invalid</label>
+        <input type="checkbox" id="param-showInvalid" data-param="showInvalid">
+      </div>
+      <div class="row">
+        <label for="param-background">Background</label>
+        <input type="color" id="param-background" data-param="background">
+        <span class="value" id="value-background">#0b0d10</span>
+      </div>
+      <div class="row">
+        <label for="param-fov">FOV</label>
+        <input type="range" id="param-fov" data-param="fov" min="20" max="90" step="1">
+        <span class="value" id="value-fov">55</span>
+      </div>
+      <div class="row">
+        <label for="param-autoRotate">Auto-rotate</label>
+        <input type="checkbox" id="param-autoRotate" data-param="autoRotate">
+      </div>
+      <div class="row">
+        <label for="param-autoRotateSpeed">Auto-rotate speed</label>
+        <input type="range" id="param-autoRotateSpeed" data-param="autoRotateSpeed" min="0.05" max="1.5" step="0.05">
+        <span class="value" id="value-autoRotateSpeed">0.35</span>
+      </div>
+      <div class="row">
+        <label for="param-renderFpsCap">Render FPS cap</label>
+        <input type="range" id="param-renderFpsCap" data-param="renderFpsCap" min="1" max="30" step="1">
+        <span class="value" id="value-renderFpsCap">15</span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Geometry</h2>
+      <div class="row">
+        <label for="param-minDepth">Min depth (mm)</label>
+        <input type="range" id="param-minDepth" data-param="minDepth" min="0" max="10000" step="10">
+        <span class="value" id="value-minDepth">300</span>
+      </div>
+      <div class="row">
+        <label for="param-maxDepth">Max depth (mm)</label>
+        <input type="range" id="param-maxDepth" data-param="maxDepth" min="100" max="15000" step="10">
+        <span class="value" id="value-maxDepth">5000</span>
+      </div>
+      <div class="row">
+        <label for="param-gridCols">Grid columns</label>
+        <input type="range" id="param-gridCols" data-param="gridCols" min="32" max="160" step="1">
+        <span class="value" id="value-gridCols">96</span>
+      </div>
+      <div class="row">
+        <label for="param-validityHold">Validity hold (frames)</label>
+        <input type="range" id="param-validityHold" data-param="validityHold" min="0" max="5" step="1">
+        <span class="value" id="value-validityHold">2</span>
+      </div>
+      <div class="row">
+        <label for="param-discontinuity">Discontinuity (mm)</label>
+        <input type="range" id="param-discontinuity" data-param="discontinuity" min="0" max="2000" step="5">
+        <span class="value" id="value-discontinuity">100</span>
+      </div>
+      <div class="row">
+        <label for="param-maxLink">Max link (mm)</label>
+        <input type="range" id="param-maxLink" data-param="maxLink" min="0" max="5000" step="10">
+        <span class="value" id="value-maxLink">600</span>
+      </div>
+      <div class="row">
+        <label for="param-smoothing">Smoothing</label>
+        <input type="range" id="param-smoothing" data-param="smoothing" min="0" max="0.9" step="0.05">
+        <span class="value" id="value-smoothing">0</span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Previews</h2>
+      <div class="row">
+        <label for="param-previews">Show previews</label>
+        <input type="checkbox" id="param-previews" data-param="previews">
+      </div>
+    </section>
+
+    <section>
+      <h2>Depth</h2>
+      <div class="row">
+        <label for="param-confidence">Confidence</label>
+        <input type="range" id="param-confidence" data-param="confidence" min="0" max="255" step="1">
+        <span class="value" id="value-confidence">200</span>
+      </div>
+      <div class="row">
+        <label for="param-median">Median filter</label>
+        <select id="param-median" data-param="median">
+          <option value="MEDIAN_OFF">Off</option>
+          <option value="KERNEL_3x3">3x3</option>
+          <option value="KERNEL_5x5">5x5</option>
+          <option value="KERNEL_7x7">7x7</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="param-speckle">Speckle filter</label>
+        <input type="checkbox" id="param-speckle" data-param="speckle">
+      </div>
+      <h3>Temporal</h3>
+      <div class="row">
+        <label for="param-temporalEnabled">Temporal filter</label>
+        <input type="checkbox" id="param-temporalEnabled" data-param="temporalEnabled">
+      </div>
+      <div class="row">
+        <label for="param-temporalPersistency">Persistency</label>
+        <select id="param-temporalPersistency" data-param="temporalPersistency">
+          <option value="PERSISTENCY_OFF">Off</option>
+          <option value="VALID_8_OUT_OF_8">Valid 8 of 8</option>
+          <option value="VALID_2_IN_LAST_3">Valid 2 in last 3</option>
+          <option value="VALID_2_IN_LAST_4">Valid 2 in last 4</option>
+          <option value="VALID_2_OUT_OF_8">Valid 2 of 8</option>
+          <option value="VALID_1_IN_LAST_2">Valid 1 in last 2</option>
+          <option value="VALID_1_IN_LAST_5">Valid 1 in last 5</option>
+          <option value="VALID_1_IN_LAST_8">Valid 1 in last 8</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="param-temporalAlpha">Temporal alpha</label>
+        <input type="range" id="param-temporalAlpha" data-param="temporalAlpha" min="0.1" max="1" step="0.05">
+        <span class="value" id="value-temporalAlpha">0.4</span>
+      </div>
+      <div class="row">
+        <label for="param-temporalDelta">Temporal delta</label>
+        <input type="range" id="param-temporalDelta" data-param="temporalDelta" min="0" max="100" step="1">
+        <span class="value" id="value-temporalDelta">0</span>
+      </div>
+      <h3>Spatial</h3>
+      <div class="row">
+        <label for="param-spatialEnabled">Spatial filter</label>
+        <input type="checkbox" id="param-spatialEnabled" data-param="spatialEnabled">
+      </div>
+      <div class="row">
+        <label for="param-spatialHoleFillingRadius">Hole fill radius</label>
+        <input type="range" id="param-spatialHoleFillingRadius" data-param="spatialHoleFillingRadius" min="0" max="5" step="1">
+        <span class="value" id="value-spatialHoleFillingRadius">2</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialAlpha">Spatial alpha</label>
+        <input type="range" id="param-spatialAlpha" data-param="spatialAlpha" min="0.1" max="1" step="0.05">
+        <span class="value" id="value-spatialAlpha">0.5</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialDelta">Spatial delta</label>
+        <input type="range" id="param-spatialDelta" data-param="spatialDelta" min="0" max="100" step="1">
+        <span class="value" id="value-spatialDelta">0</span>
+      </div>
+      <div class="row">
+        <label for="param-spatialNumIterations">Iterations</label>
+        <input type="range" id="param-spatialNumIterations" data-param="spatialNumIterations" min="1" max="5" step="1">
+        <span class="value" id="value-spatialNumIterations">1</span>
+      </div>
+    </section>
+
+    <section>
+      <h2>Presets</h2>
+      <div class="row">
+        <label for="preset-select">Preset</label>
+        <select id="preset-select">
+          <option value="">no presets</option>
+        </select>
+      </div>
+      <div class="row">
+        <label for="preset-name">Name</label>
+        <input type="text" id="preset-name" placeholder="preset name">
+      </div>
+      <div class="buttons">
+        <button type="button" id="preset-save">Save</button>
+        <button type="button" id="preset-load">Load</button>
+        <button type="button" id="preset-delete">Delete</button>
+        <button type="button" id="preset-reset">Reset all</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Snapshot</h2>
+      <div class="buttons">
+        <button type="button" id="snapshot-png">Save PNG</button>
+        <button type="button" id="ply-export">Export PLY</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Device</h2>
+      <dl id="device">
+        <dt>name</dt><dd id="dev-name">-</dd>
+        <dt>MXID</dt><dd id="dev-mxid">-</dd>
+        <dt>USB speed</dt><dd id="dev-usb">-</dd>
+        <dt>DepthAI</dt><dd id="dev-depthai">-</dd>
+        <dt>cameras</dt><dd id="dev-cameras">-</dd>
+        <dt>grid</dt><dd id="dev-grid">-</dd>
+      </dl>
+      <div class="buttons">
+        <button type="button" id="btn-reconnect">Reconnect</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>Status</h2>
+      <p class="error" id="status-error"></p>
+      <p class="error" id="status-frame-error"></p>
+      <p class="note" id="status-message"></p>
+    </section>
+  </aside>
+</main>
+
+<script src="/app.js"></script>
+</body>
+</html>

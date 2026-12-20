@@ -17,8 +17,8 @@ _Avoid_: client, server, PC
 **Pipeline**:
 A graph uploaded to the RVC2 at runtime, together with any host nodes running in the host
 process: in `jpeg_webserver`, ColorCamera → VideoEncoder → SPIOut; in `posture_coach`,
-ColorCamera → landmark NN → Script → SPIOut; in `3d_wireframe_rust`, device nodes feed a
-host node that emits wireframe packets.
+ColorCamera → landmark NN → Script → SPIOut; in `3d_wireframe_v3` and
+`3d_wireframe_rust`, device nodes feed a host node that emits wireframe packets.
 _Avoid_: program, app, firmware
 
 **Firmware**:
@@ -104,7 +104,7 @@ _Avoid_: device health, pipeline proof.
 
 **Depth map**:
 The 640x360 stereo depth frame aligned to `CAM_A`, in millimetres, where 0 marks an
-invalid pixel. The wireframe samples it on a 4-pixel stride.
+invalid pixel. The host node reduces each 4x4 block of it into one depth cell.
 _Avoid_: disparity, range image, depth stream
 
 **Host node**:
@@ -143,8 +143,9 @@ depth only orders the paint.
 _Avoid_: mesh, point cloud, surface
 
 **Wireframe packet**:
-One binary WebSocket message: magic `W3D2`, a padded JSON header carrying frame and cell
-aggregates, the 160x90 uint16 depth grid, and the 160x90 RGB grid.
+One binary WebSocket message: magic `W3D2`, a padded JSON header carrying frame metadata
+(`seq`, `t_ms`, `fps`, `dropped`, `sync_skew_us`) and cell aggregates, the 160x90 uint16
+depth grid, and the 160x90 RGB grid.
 _Avoid_: frame, payload, message
 
 **Color preview**:
@@ -165,7 +166,8 @@ _Avoid_: active, streaming, subscribed
 
 **Depth config**:
 The runtime `StereoDepthConfig` applied on the device: confidence threshold, median
-filter, and speckle filter. It is global and shared by every page.
+filter, speckle filter, and temporal/spatial filters. It is global and shared by every
+page.
 _Avoid_: stereo settings, depth tuning, params
 
 ## Squat coach

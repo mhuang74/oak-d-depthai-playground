@@ -1,0 +1,241 @@
+{
+  "duration_s": 600.0,
+  "soak_elapsed_s": 600.0005353739834,
+  "ws_connected": true,
+  "hello": {
+    "type": "hello",
+    "protocol": 2,
+    "state": "running",
+    "error": null,
+    "frame_error": null,
+    "device": {
+      "name": "DM1098OAKD_WIFI",
+      "mxid": "14442C1021A85BD700",
+      "usb": "HIGH",
+      "depthai": "3.13.0",
+      "cameras": [
+        "CAM_A",
+        "CAM_B",
+        "CAM_C"
+      ],
+      "intrinsics": {
+        "fx": 492.2764892578125,
+        "fy": 491.6536865234375,
+        "cx": 323.65869140625,
+        "cy": 186.52410888671875
+      }
+    },
+    "intrinsics": {
+      "fx": 492.2764892578125,
+      "fy": 491.6536865234375,
+      "cx": 323.65869140625,
+      "cy": 186.52410888671875
+    },
+    "grid": {
+      "cols": 160,
+      "rows": 90,
+      "stride": 4,
+      "src_w": 640,
+      "src_h": 360
+    },
+    "depth_config": {
+      "confidence": 200,
+      "median": "KERNEL_7x7",
+      "speckle": true,
+      "temporal": {
+        "enabled": true,
+        "persistency": "VALID_2_IN_LAST_4",
+        "alpha": 0.4,
+        "delta": 0
+      },
+      "spatial": {
+        "enabled": false,
+        "hole_filling_radius": 2,
+        "alpha": 0.5,
+        "delta": 0,
+        "num_iterations": 1
+      }
+    },
+    "stabilization": {
+      "validity_hold": 2
+    },
+    "frames_sent": 205,
+    "fps": 15.0,
+    "subscribers": 1,
+    "preview_subscribers": 1
+  },
+  "packets_received_total": 9002,
+  "packets_during_soak": 9000,
+  "magics": {
+    "W3D2": 9002
+  },
+  "malformed_packets": 0,
+  "packet_errors": [],
+  "packet_gap_max_s": 0.10895387799246237,
+  "packet_gaps_over_2s": 0,
+  "ws_errors": [],
+  "seq_first": 205,
+  "seq_last": 9206,
+  "seq_regressions": 0,
+  "health_samples_total": 600,
+  "health_samples_window": 600,
+  "health_ok_window": 600,
+  "health_state_counts": {
+    "running": 600
+  },
+  "health_frames_sent_start": 205,
+  "health_frames_sent_end": 9198,
+  "health_avg_sent_fps": 15.000093903056468,
+  "health_reported_fps_avg": 15.008333333333333,
+  "health_reported_fps_min": 14.0,
+  "health_frames_sent_non_monotonic": 0,
+  "health_max_gap_between_frame_changes_s": 1.003599324991228,
+  "health_error_states": [],
+  "last_packet_header": {
+    "seq": 9206,
+    "t_ms": 615026,
+    "fps": 15.0,
+    "dropped": 0,
+    "cols": 160,
+    "rows": 90,
+    "depth_len": 28800,
+    "rgb_len": 43200,
+    "sync_skew_us": 126,
+    "fresh_cells": 827,
+    "held_cells": 188,
+    "edge_rejected_cells": 0,
+    "sparse_cells": 100
+  },
+  "text_messages": [],
+  "error": null,
+  "samples_first": {
+    "mono": 179747.286215032,
+    "wall": 1797804260.6760743,
+    "status": 200,
+    "health": {
+      "state": "running",
+      "error": null,
+      "frame_error": null,
+      "device": {
+        "name": "DM1098OAKD_WIFI",
+        "mxid": "14442C1021A85BD700",
+        "usb": "HIGH",
+        "depthai": "3.13.0",
+        "cameras": [
+          "CAM_A",
+          "CAM_B",
+          "CAM_C"
+        ],
+        "intrinsics": {
+          "fx": 492.2764892578125,
+          "fy": 491.6536865234375,
+          "cx": 323.65869140625,
+          "cy": 186.52410888671875
+        }
+      },
+      "intrinsics": {
+        "fx": 492.2764892578125,
+        "fy": 491.6536865234375,
+        "cx": 323.65869140625,
+        "cy": 186.52410888671875
+      },
+      "grid": {
+        "cols": 160,
+        "rows": 90,
+        "stride": 4,
+        "src_w": 640,
+        "src_h": 360
+      },
+      "depth_config": {
+        "confidence": 200,
+        "median": "KERNEL_7x7",
+        "speckle": true,
+        "temporal": {
+          "enabled": true,
+          "persistency": "VALID_2_IN_LAST_4",
+          "alpha": 0.4,
+          "delta": 0
+        },
+        "spatial": {
+          "enabled": false,
+          "hole_filling_radius": 2,
+          "alpha": 0.5,
+          "delta": 0,
+          "num_iterations": 1
+        }
+      },
+      "stabilization": {
+        "validity_hold": 2
+      },
+      "frames_sent": 205,
+      "fps": 15.0,
+      "subscribers": 1,
+      "preview_subscribers": 1
+    }
+  },
+  "samples_last": {
+    "mono": 180346.815795188,
+    "wall": 1797804860.2056537,
+    "status": 200,
+    "health": {
+      "state": "running",
+      "error": null,
+      "frame_error": null,
+      "device": {
+        "name": "DM1098OAKD_WIFI",
+        "mxid": "14442C1021A85BD700",
+        "usb": "HIGH",
+        "depthai": "3.13.0",
+        "cameras": [
+          "CAM_A",
+          "CAM_B",
+          "CAM_C"
+        ],
+        "intrinsics": {
+          "fx": 492.2764892578125,
+          "fy": 491.6536865234375,
+          "cx": 323.65869140625,
+          "cy": 186.52410888671875
+        }
+      },
+      "intrinsics": {
+        "fx": 492.2764892578125,
+        "fy": 491.6536865234375,
+        "cx": 323.65869140625,
+        "cy": 186.52410888671875
+      },
+      "grid": {
+        "cols": 160,
+        "rows": 90,
+        "stride": 4,
+        "src_w": 640,
+        "src_h": 360
+      },
+      "depth_config": {
+        "confidence": 200,
+        "median": "KERNEL_7x7",
+        "speckle": true,
+        "temporal": {
+          "enabled": true,
+          "persistency": "VALID_2_IN_LAST_4",
+          "alpha": 0.4,
+          "delta": 0
+        },
+        "spatial": {
+          "enabled": false,
+          "hole_filling_radius": 2,
+          "alpha": 0.5,
+          "delta": 0,
+          "num_iterations": 1
+        }
+      },
+      "stabilization": {
+        "validity_hold": 2
+      },
+      "frames_sent": 9198,
+      "fps": 15.0,
+      "subscribers": 2,
+      "preview_subscribers": 1
+    }
+  }
+}

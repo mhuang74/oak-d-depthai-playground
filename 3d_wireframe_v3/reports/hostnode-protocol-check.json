@@ -1,0 +1,91 @@
+{
+  "state": "running",
+  "error": null,
+  "frame_error": null,
+  "device": {
+    "name": "DM1098OAKD_WIFI",
+    "mxid": "14442C1021A85BD700",
+    "usb": "HIGH",
+    "depthai": "3.13.0",
+    "cameras": [
+      "CAM_A",
+      "CAM_B",
+      "CAM_C"
+    ],
+    "intrinsics": {
+      "fx": 492.2764892578125,
+      "fy": 491.6536865234375,
+      "cx": 323.65869140625,
+      "cy": 186.52410888671875
+    }
+  },
+  "grid": {
+    "cols": 160,
+    "rows": 90,
+    "stride": 4,
+    "src_w": 640,
+    "src_h": 360
+  },
+  "stabilization": {
+    "validity_hold": 2
+  },
+  "depth_config": {
+    "confidence": 200,
+    "median": "KERNEL_7x7",
+    "speckle": true,
+    "temporal": {
+      "enabled": true,
+      "persistency": "VALID_2_IN_LAST_4",
+      "alpha": 0.4,
+      "delta": 0
+    },
+    "spatial": {
+      "enabled": false,
+      "hole_filling_radius": 2,
+      "alpha": 0.5,
+      "delta": 0,
+      "num_iterations": 1
+    }
+  },
+  "updates": [
+    {
+      "sent": 4,
+      "applied": 4
+    },
+    {
+      "sent": 9,
+      "applied": 5
+    },
+    {
+      "sent": -1,
+      "applied": 0
+    },
+    {
+      "sent": "bad",
+      "applied": 2
+    },
+    {
+      "sent": 2,
+      "applied": 2
+    },
+    {
+      "hello_protocol": 2,
+      "hello_stabilization": {
+        "validity_hold": 2
+      },
+      "hello_depth_config_present": true
+    }
+  ],
+  "packets_checked": 30,
+  "seq_first": 66,
+  "seq_last": 95,
+  "fps_sample": 16.0,
+  "sync_skew_us_max": 148,
+  "sync_skew_us_last": 141,
+  "fresh_cells_last": 609,
+  "held_cells_last": 180,
+  "edge_rejected_cells_last": 0,
+  "sparse_cells_last": 64,
+  "frames_sent": 96,
+  "subscribers": 1
+}
