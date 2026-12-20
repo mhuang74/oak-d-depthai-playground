@@ -1,0 +1,22 @@
+{
+  "bootloader": "0.0.29",
+  "completed": true,
+  "device_mxid": "14442C1021A85BD700",
+  "duration_s": 1801.220249850001,
+  "fps": 20.0,
+  "frame_height": 640.0,
+  "graph": "control",
+  "model": "full",
+  "model_path": "/app/models/pose_landmark_full_sh4.blob",
+  "model_sha256": "4126a0c2de605b9a6f22bd82deb7424dc2ab832c939379e84aaab23c9f18a03e",
+  "notes": "no Script, no SPIOut; initialConfig centered acquisition square crop=(0.218750,0.000000,0.781250,1.000000) resize=256x256; warmup 60s excluded from steady/slope analysis; completed=True; samples=1798; final_counts=lm:36003,cfg:0,pose:0",
+  "output_csv": "/results/v2-control.csv",
+  "python": "3.12.16",
+  "roi_size": 0.5625,
+  "samples": 1798,
+  "sdk": "v2",
+  "sdk_version": "2.30.0.0",
+  "seconds_requested": 1800.0,
+  "started_at": "2026-12-19T00:43:57.652167+00:00",
+  "warmup_s": 60.0
+}

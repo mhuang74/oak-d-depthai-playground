@@ -39,6 +39,18 @@ reads frames — after uploading the graph it only sleeps. The pipeline keeps
 running on the RVC2 after the host exits, until the RVC2 loses power, so frames
 can continue with no host attached (a *stale pipeline*).
 
+## Pipeline nodes
+
+Source: `host/main.py` `build_pipeline()`.
+
+| Node | Instance | Config | Links |
+| --- | --- | --- | --- |
+| `dai.node.ColorCamera` | `cam` | `THE_1080_P`, BGR, video 640x360@15 | `video` → `encoder.input` |
+| `dai.node.VideoEncoder` | `encoder` | MJPEG q60, 15 fps preset | `bitstream` → `spi_out.input` |
+| `dai.node.SPIOut` | `spi_out` | stream `spipreview`, bus 0, queue 1 non-blocking | sole sink |
+
+No XLinkIn/XLinkOut, ImageManip, or StereoDepth.
+
 ## Build the firmware
 
 Requires ESP-IDF **6.1.1**.

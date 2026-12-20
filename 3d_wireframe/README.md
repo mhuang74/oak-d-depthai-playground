@@ -25,6 +25,23 @@ This project does **not** use the ESP32 or the SPI firmware. `jpeg_webserver/` a
   `getConnectedCameras()` reports another pair, change the sockets in `host/pipeline.py` —
   `hello`/`/healthz` already report the connected list.
 
+## Pipeline nodes
+
+Source: `host/pipeline.py` `build_pipeline()`.
+
+| Node | Instance | Config | Links |
+| --- | --- | --- | --- |
+| `dai.node.ColorCamera` | `cam` | `CAM_A`, `THE_1080_P`, video 640x360, ISP 1/3, default 15 fps | `video` → `enc.input` and `manip.inputImage` |
+| `dai.node.MonoCamera` | `left` | `CAM_B`, `THE_400_P`, default 15 fps | `out` → `stereo.left` |
+| `dai.node.MonoCamera` | `right` | `CAM_C`, `THE_400_P`, default 15 fps | `out` → `stereo.right` |
+| `dai.node.StereoDepth` | `stereo` | LR check + subpixel, median 7x7, confidence 200, depth aligned `CAM_A`, 640x360 keep-aspect, decimation 1, filters off, range 200–10000 mm | `depth` → `xout_depth.input`; `inputConfig` ← `cfg_in.out` |
+| `dai.node.VideoEncoder` | `enc` | MJPEG q70, preset at pipeline fps, queue 1 non-blocking | `bitstream` → `xout_preview.input` |
+| `dai.node.ImageManip` | `manip` | resize 160x90 `RGB888i`, 160x90x3 max output, queue 1 non-blocking | `out` → `xout_rgb.input` |
+| `dai.node.XLinkIn` | `cfg_in` | stream `stereo_cfg` | `out` → `stereo.inputConfig` |
+| `dai.node.XLinkOut` | `xout_depth` | stream `depth`, queue 1 non-blocking | host output queue |
+| `dai.node.XLinkOut` | `xout_rgb` | stream `rgb`, queue 1 non-blocking | host output queue |
+| `dai.node.XLinkOut` | `xout_preview` | stream `preview`, queue 1 non-blocking | host output queue |
+
 ## Run with Docker
 
 From `3d_wireframe/`:
@@ -170,8 +187,7 @@ default bind is `0.0.0.0:8081`; pass `--host 127.0.0.1 --port 9000` for a local-
 ## Layout
 
 - `host/main.py` — argparse entry point, aiohttp app, capture lifecycle.
-- `host/pipeline.py` — the exact DepthAI 2.30.0 graph (ColorCamera, mono pair, StereoDepth
-  aligned to `CAM_A`, MJPEG preview encoder, 160x90 RGB ImageManip, XLink streams).
+- `host/pipeline.py` — the exact DepthAI 2.30.0 graph (see [Pipeline nodes](#pipeline-nodes)).
 - `host/capture.py` — capture thread: device open/reconnect, queue drains, depth-config
   application, packet assembly, subscriber hubs.
 - `host/packets.py` — grid sampling and the binary packet format.
