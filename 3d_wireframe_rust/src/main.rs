@@ -1,5 +1,6 @@
 use std::process::ExitCode;
 
+use axum::serve::ListenerExt;
 use oak3d::capture::CaptureHandle;
 use oak3d::monitor::Esp32Monitor;
 
@@ -125,6 +126,7 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let listener = listener.tap_io(oak3d::server::tune_accepted_stream);
 
     println!("HTTP: http://{}:{}", options.host, options.port);
     if !matches!(options.host.as_str(), "127.0.0.1" | "::1" | "localhost") {
