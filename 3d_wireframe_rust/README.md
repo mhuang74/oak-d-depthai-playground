@@ -40,6 +40,12 @@ host-local.
   only smooths valid depth. Render and depth controls, presets, snapshots
   (PNG/PLY), fullscreen, auto-rotate, and localStorage match
   `3d_wireframe/host/static/`.
+- Browser renderer: WebGL2 instanced lines by default, with an automatic
+  Canvas2D fallback when WebGL2 initialization fails (`?renderer=canvas2d`
+  forces the fallback). Geometry rebuilds use the embedded raw WASM kernel
+  `static/geom.wasm` with an equivalent JS fallback when WASM is unavailable.
+  Both paths use DPR-aware backing stores and share the HUD, controls, presets,
+  depth config, and PNG/PLY exports.
 - Unsupported in this POC: admin pages, Wi-Fi/HTTP/JPEG storage on the ESP32,
   and compatibility stubs for any omitted feature.
 
@@ -55,6 +61,15 @@ cd 3d_wireframe_rust
 cargo test --release --locked
 cargo build --release --locked
 cd ..
+```
+
+The server embeds `static/geom.wasm` and serves it at `/geom.wasm`. Rebuild it
+from `wasm/geometry.rs` after geometry changes (`wasm32-unknown-unknown` target
+required; no bindgen or allocator):
+
+```sh
+rustc --edition 2021 --target wasm32-unknown-unknown -C opt-level=3 \
+  --crate-type cdylib -o static/geom.wasm wasm/geometry.rs
 ```
 
 Container build and runtime-library check (from the repository root):

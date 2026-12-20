@@ -1,5 +1,6 @@
 //! Axum routes: static page, health, MJPEG preview, and WebSocket packets.
 
+use std::os::fd::AsRawFd;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
@@ -21,9 +22,40 @@ use crate::monitor::Esp32Monitor;
 const INDEX_HTML: &[u8] = include_bytes!("../static/index.html");
 const APP_JS: &[u8] = include_bytes!("../static/app.js");
 const STYLE_CSS: &[u8] = include_bytes!("../static/style.css");
+const GEOM_WASM: &[u8] = include_bytes!("../static/geom.wasm");
 
+const BUILD_COMMIT: &str = match option_env!("OAK3D_COMMIT") {
+    Some(commit) => commit,
+    None => "unknown",
+};
 const MULTIPART_BOUNDARY: &str = "frame";
 const PING_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Requested `SO_SNDBUF` for accepted connections. Linux doubles it to 64 KiB,
+/// keeping kernel queuing below one 72 KB W3D1 frame so stale frames are dropped
+/// by the capacity-1 broadcast instead of draining seconds later.
+pub const STREAM_SEND_BUFFER_BYTES: i32 = 32 * 1024;
+
+pub fn tune_accepted_stream(stream: &mut tokio::net::TcpStream) {
+    if let Err(error) = stream.set_nodelay(true) {
+        eprintln!("socket TCP_NODELAY: {error}");
+    }
+    let value = STREAM_SEND_BUFFER_BYTES as libc::c_int;
+    // SAFETY: `stream.as_raw_fd()` is a live socket fd for the call and `value`
+    // is a valid `c_int` whose size is passed as `optlen`.
+    let result = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_SNDBUF,
+            (&value as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result != 0 {
+        eprintln!("socket SO_SNDBUF: {}", std::io::Error::last_os_error());
+    }
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -37,6 +69,7 @@ pub fn router(capture: CaptureHandle, monitor: Esp32Monitor) -> Router {
         .route("/", get(index))
         .route("/app.js", get(app_js))
         .route("/style.css", get(style_css))
+        .route("/geom.wasm", get(geom_wasm))
         .route("/healthz", get(health))
         .route("/preview.mjpg", get(preview))
         .route(
@@ -69,10 +102,30 @@ async fn style_css() -> Response {
     static_response("text/css; charset=utf-8", STYLE_CSS)
 }
 
+async fn geom_wasm() -> Response {
+    static_response("application/wasm", GEOM_WASM)
+}
+
+fn build_info() -> Value {
+    serde_json::json!({
+        "commit": BUILD_COMMIT,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+fn hello_payload(capture: &CaptureHandle) -> Value {
+    let mut value = capture.hello();
+    if let Value::Object(map) = &mut value {
+        map.insert("build".to_string(), build_info());
+    }
+    value
+}
+
 async fn health(State(state): State<AppState>) -> Response {
     let mut value = state.capture.health_json();
     if let Value::Object(map) = &mut value {
         map.insert("esp32".to_string(), state.monitor.health());
+        map.insert("build".to_string(), build_info());
     }
     let body = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_string());
     let mut response = Response::new(Body::from(body));
@@ -220,7 +273,7 @@ enum SocketEvent {
 }
 
 async fn handle_socket(mut socket: WebSocket, capture: CaptureHandle) {
-    let hello = match serde_json::to_string(&capture.hello()) {
+    let hello = match serde_json::to_string(&hello_payload(&capture)) {
         Ok(text) => text,
         Err(_) => return,
     };
@@ -295,10 +348,11 @@ mod tests {
     use std::net::SocketAddr;
     use std::time::Instant;
 
-    use futures_util::{SinkExt, StreamExt as _};
     use axum::http::HeaderValue as HttpHeaderValue;
+    use axum::serve::ListenerExt;
+    use futures_util::{SinkExt, StreamExt as _};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
     use tokio::task::JoinHandle;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::Message as ClientMessage;
@@ -317,6 +371,7 @@ mod tests {
             .await
             .expect("bind loopback");
         let addr = listener.local_addr().expect("listener address");
+        let listener = listener.tap_io(tune_accepted_stream);
         let app = router(capture, monitor);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
@@ -370,6 +425,111 @@ mod tests {
         let mut buf = Vec::new();
         stream.read_to_end(&mut buf).await.expect("read");
         parse_http_response(&buf)
+    }
+
+    async fn connect_with_small_recv_window(addr: SocketAddr) -> TcpStream {
+        let socket = TcpSocket::new_v4().expect("create tcp socket");
+        socket
+            .set_recv_buffer_size(32 * 1024)
+            .expect("set SO_RCVBUF");
+        socket.connect(addr).await.expect("connect")
+    }
+
+    async fn read_response_head(
+        stream: &mut TcpStream,
+    ) -> (u16, HashMap<String, String>, Vec<u8>) {
+        let mut buf = Vec::new();
+        let header_end = loop {
+            if let Some(position) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+                break position;
+            }
+            let mut chunk = [0_u8; 512];
+            let count = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk))
+                .await
+                .expect("response timeout")
+                .expect("response read");
+            assert!(count > 0, "connection closed before response head");
+            buf.extend_from_slice(&chunk[..count]);
+        };
+        let head = std::str::from_utf8(&buf[..header_end]).unwrap();
+        let mut lines = head.split("\r\n");
+        let status = lines
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u16>()
+            .unwrap();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((name, value)) = line.split_once(':') {
+                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            }
+        }
+        (status, headers, buf[header_end + 4..].to_vec())
+    }
+
+    fn decode_chunked(raw: &mut Vec<u8>, decoded: &mut Vec<u8>) {
+        loop {
+            let Some(line_end) = raw.windows(2).position(|window| window == b"\r\n") else {
+                return;
+            };
+            let line = std::str::from_utf8(&raw[..line_end]).unwrap();
+            let size = usize::from_str_radix(line.split(';').next().unwrap().trim(), 16)
+                .expect("chunk size");
+            if size == 0 {
+                return;
+            }
+            let body_start = line_end + 2;
+            if raw.len() < body_start + size + 2 {
+                return;
+            }
+            assert_eq!(&raw[body_start + size..body_start + size + 2], b"\r\n");
+            decoded.extend_from_slice(&raw[body_start..body_start + size]);
+            raw.drain(..body_start + size + 2);
+        }
+    }
+
+    async fn read_chunked_step(
+        stream: &mut TcpStream,
+        raw: &mut Vec<u8>,
+        decoded: &mut Vec<u8>,
+        timeout: Duration,
+    ) {
+        let mut chunk = [0_u8; 8192];
+        let count = tokio::time::timeout(timeout, stream.read(&mut chunk))
+            .await
+            .expect("body timeout")
+            .expect("body read");
+        assert!(count > 0, "connection closed before body completed");
+        raw.extend_from_slice(&chunk[..count]);
+        decode_chunked(raw, decoded);
+    }
+
+    fn decode_preview_frames(decoded: &mut Vec<u8>, frames: &mut Vec<Vec<u8>>) {
+        loop {
+            if !decoded.starts_with(b"--frame\r\n") {
+                return;
+            }
+            let Some(head_end) = decoded.windows(4).position(|window| window == b"\r\n\r\n")
+            else {
+                return;
+            };
+            let head = std::str::from_utf8(&decoded[..head_end]).unwrap();
+            let length = head
+                .split("\r\n")
+                .find_map(|line| line.strip_prefix("Content-Length:"))
+                .map(|value| value.trim().parse::<usize>().expect("content length"))
+                .expect("content-length header");
+            let body_start = head_end + 4;
+            if decoded.len() < body_start + length + 2 {
+                return;
+            }
+            assert_eq!(&decoded[body_start + length..body_start + length + 2], b"\r\n");
+            frames.push(decoded[body_start..body_start + length].to_vec());
+            decoded.drain(..body_start + length + 2);
+        }
     }
 
     async fn connect_ws(addr: SocketAddr, origin: Option<&str>) -> TestWs {
@@ -497,6 +657,7 @@ mod tests {
         let hello = read_hello(&mut same).await;
         assert_eq!(hello["type"], "hello");
         assert_eq!(hello["protocol"], 1);
+        assert_eq!(hello["build"]["commit"], env!("OAK3D_COMMIT"));
         for (key, expected) in [
             ("confidence", serde_json::json!(200)),
             ("median", serde_json::json!("KERNEL_7x7")),
@@ -1042,6 +1203,7 @@ mod tests {
                 .is_some_and(|value| value.starts_with("text/html"))
         );
         assert!(std::str::from_utf8(&body).unwrap().contains("<canvas"));
+        assert!(std::str::from_utf8(&body).unwrap().contains("runtime-info"));
 
         let (status, headers, body) = http_get(addr, "/app.js").await;
         assert_eq!(status, 200);
@@ -1062,6 +1224,15 @@ mod tests {
                 .is_some_and(|value| value.starts_with("text/css"))
         );
         assert!(!body.is_empty());
+
+        let (status, headers, body) = http_get(addr, "/geom.wasm").await;
+        assert_eq!(status, 200);
+        assert_eq!(headers.get("cache-control").map(String::as_str), Some("no-cache"));
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("application/wasm")
+        );
+        assert!(body.starts_with(b"\0asm"));
         server.abort();
     }
 
@@ -1119,9 +1290,11 @@ mod tests {
             "subscribers",
             "preview_subscribers",
             "esp32",
+            "build",
         ] {
             assert!(value.get(key).is_some(), "missing {key}");
         }
+        assert_eq!(value["build"]["commit"], env!("OAK3D_COMMIT"));
         assert_eq!(value["state"], "running");
         assert_eq!(
             value["depth_config"],
@@ -1197,28 +1370,8 @@ mod tests {
             .write_all(format!("GET /preview.mjpg HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
             .await
             .unwrap();
-        let mut buf = Vec::new();
-        let header_end = loop {
-            if let Some(position) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
-                break position;
-            }
-            let mut chunk = [0_u8; 512];
-            let count = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk))
-                .await
-                .expect("response timeout")
-                .expect("response read");
-            assert!(count > 0);
-            buf.extend_from_slice(&chunk[..count]);
-        };
-        let head = std::str::from_utf8(&buf[..header_end]).unwrap();
-        let mut lines = head.split("\r\n");
-        assert_eq!(lines.next().unwrap().split_whitespace().nth(1), Some("200"));
-        let mut headers = HashMap::new();
-        for line in lines {
-            if let Some((name, value)) = line.split_once(':') {
-                headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
-            }
-        }
+        let (status, headers, leftover) = read_response_head(&mut stream).await;
+        assert_eq!(status, 200);
         assert_eq!(
             headers.get("content-type").map(String::as_str),
             Some("multipart/x-mixed-replace; boundary=frame")
@@ -1245,51 +1398,14 @@ mod tests {
         ]
         .concat();
 
-        let mut raw_body = buf[header_end + 4..].to_vec();
-        let payload = loop {
-            let mut decoded = Vec::new();
-            let mut pos = 0_usize;
-            let mut need_more = false;
-            while decoded.len() < expected.len() {
-                let Some(line_end) = raw_body[pos..]
-                    .windows(2)
-                    .position(|window| window == b"\r\n")
-                else {
-                    need_more = true;
-                    break;
-                };
-                let line = std::str::from_utf8(&raw_body[pos..pos + line_end]).unwrap();
-                let size = usize::from_str_radix(
-                    line.split(';').next().unwrap().trim(),
-                    16,
-                )
-                .expect("chunk size");
-                pos += line_end + 2;
-                if size == 0 {
-                    need_more = true;
-                    break;
-                }
-                if raw_body.len() < pos + size + 2 {
-                    need_more = true;
-                    break;
-                }
-                decoded.extend_from_slice(&raw_body[pos..pos + size]);
-                pos += size;
-                assert_eq!(&raw_body[pos..pos + 2], b"\r\n");
-                pos += 2;
-            }
-            if !need_more && decoded.len() >= expected.len() {
-                break decoded;
-            }
-            let mut chunk = [0_u8; 512];
-            let count = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut chunk))
-                .await
-                .expect("frame timeout")
-                .expect("frame read");
-            assert!(count > 0);
-            raw_body.extend_from_slice(&chunk[..count]);
-        };
-        assert_eq!(&payload[..expected.len()], expected.as_slice());
+        let mut raw_body = leftover;
+        let mut decoded = Vec::new();
+        decode_chunked(&mut raw_body, &mut decoded);
+        while decoded.len() < expected.len() {
+            read_chunked_step(&mut stream, &mut raw_body, &mut decoded, Duration::from_secs(2))
+                .await;
+        }
+        assert_eq!(&decoded[..expected.len()], expected.as_slice());
 
         drop(stream);
         assert!(
@@ -1298,6 +1414,143 @@ mod tests {
             })
             .await
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn slow_websocket_reader_receives_newest_frame_with_bounded_backlog() {
+        let capture = CaptureHandle::mock();
+        let monitor = Esp32Monitor::mock();
+        let (addr, server) = spawn_server(capture.clone(), monitor).await;
+
+        let stream = connect_with_small_recv_window(addr).await;
+        let (mut socket, _) =
+            tokio_tungstenite::client_async(format!("ws://{addr}/ws"), stream)
+                .await
+                .expect("ws connect");
+
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("hello timeout")
+            .expect("hello missing")
+            .expect("hello error");
+        let ClientMessage::Text(text) = message else {
+            panic!("unexpected hello frame: {message:?}");
+        };
+        let hello: Value = serde_json::from_str(text.as_str()).expect("hello JSON");
+        assert_eq!(hello["type"], "hello");
+        assert_eq!(hello["protocol"], 1);
+
+        socket
+            .send(ClientMessage::Text(
+                "{\"type\":\"enable\",\"value\":true}".into(),
+            ))
+            .await
+            .expect("send enable");
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().subscribers == 1
+            })
+            .await
+        );
+
+        // Publish 30 W3D1-sized packets without reading from the socket.
+        for seq in 0..30_u8 {
+            capture.publish_frame(vec![seq; 72_000]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut received = 0_usize;
+        let newest = loop {
+            let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+                .await
+                .expect("binary timeout")
+                .expect("socket closed")
+                .expect("socket error");
+            match message {
+                ClientMessage::Binary(bytes) => {
+                    received += 1;
+                    if bytes.first() == Some(&29) {
+                        break bytes;
+                    }
+                }
+                ClientMessage::Ping(_) | ClientMessage::Pong(_) => {}
+                ClientMessage::Text(text) => {
+                    panic!("unexpected text frame: {}", text.as_str())
+                }
+                other => panic!("unexpected ws frame: {other:?}"),
+            }
+        };
+        assert_eq!(newest.len(), 72_000);
+        assert!(newest.iter().all(|byte| *byte == 29));
+        assert!(
+            received <= 6,
+            "slow websocket reader received {received} frames before newest"
+        );
+
+        let _ = socket.close(None).await;
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn slow_preview_reader_receives_newest_frame_with_bounded_backlog() {
+        let capture = CaptureHandle::mock();
+        let monitor = Esp32Monitor::mock();
+        let (addr, server) = spawn_server(capture.clone(), monitor).await;
+
+        let mut stream = connect_with_small_recv_window(addr).await;
+        stream
+            .write_all(format!("GET /preview.mjpg HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let (status, headers, leftover) = read_response_head(&mut stream).await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            headers.get("content-type").map(String::as_str),
+            Some("multipart/x-mixed-replace; boundary=frame")
+        );
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().preview_subscribers == 1
+            })
+            .await
+        );
+
+        // Publish 40 JPEGs without reading body chunks. Without the send-buffer
+        // cap the default ~2.6 MB socket buffer queues all 40 (840 KB), so the
+        // failure remains unambiguous.
+        for seq in 0..40_u8 {
+            capture.publish_preview(vec![seq; 21_000]);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let mut raw_body = leftover;
+        let mut decoded = Vec::new();
+        decode_chunked(&mut raw_body, &mut decoded);
+        let mut frames = Vec::new();
+        decode_preview_frames(&mut decoded, &mut frames);
+        while !frames.iter().any(|frame| frame.first() == Some(&39)) {
+            read_chunked_step(&mut stream, &mut raw_body, &mut decoded, Duration::from_secs(2))
+                .await;
+            decode_preview_frames(&mut decoded, &mut frames);
+        }
+        assert!(frames.iter().all(|frame| frame.len() == 21_000));
+        let sequence: Vec<u8> = frames.iter().map(|frame| frame[0]).collect();
+        // Clause 64 KiB effective send buffer + 64 KiB effective receive window
+        // + hyper's user-space write buffer + the newest frame. Tokio's
+        // vectored TcpStream selects hyper's 16-chunk queue (~6 JPEGs), and even
+        // the non-vectored flatten path is capped at DEFAULT_MAX_BUFFER_SIZE
+        // (417,792 B, ~20 JPEGs); the worst case is ~28 frames, while the
+        // uncapped baseline delivers all 40.
+        assert!(
+            frames.len() <= 30,
+            "slow preview reader received {} frames before newest: {sequence:?}",
+            frames.len()
+        );
+
+        drop(stream);
         server.abort();
     }
 }

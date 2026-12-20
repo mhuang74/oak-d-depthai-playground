@@ -211,9 +211,13 @@ function savePresets() {
 
 const els = {
   view: document.getElementById("view"),
+  viewOff: document.getElementById("view-off"),
   stage: document.getElementById("stage"),
   panel: document.getElementById("panel"),
   badge: document.getElementById("state-badge"),
+  runtimeRenderer: document.getElementById("runtime-renderer"),
+  runtimeGeometry: document.getElementById("runtime-geometry"),
+  runtimeBuild: document.getElementById("runtime-build"),
   inputs: Array.from(document.querySelectorAll("[data-param]")),
   hudState: document.getElementById("hud-state"),
   hudRecv: document.getElementById("hud-recv"),
@@ -276,7 +280,9 @@ const state = {
 };
 
 const params = state.params;
-const ctx = els.view.getContext("2d");
+let ctx = null;
+let renderer = null;
+let wasmGeometry = null;
 const thumbCanvas = document.createElement("canvas");
 thumbCanvas.width = 160;
 thumbCanvas.height = 90;
@@ -372,8 +378,10 @@ function colormapCss(name, t) {
 const MAGIC = "W3D1";
 const GRID_COLS = 160;
 const GRID_ROWS = 90;
-const DEPTH_LEN = GRID_COLS * GRID_ROWS * 2;
-const RGB_LEN = GRID_COLS * GRID_ROWS * 3;
+const MAX_COUNT = GRID_COLS * GRID_ROWS;
+const MAX_LINKS = (GRID_COLS - 1) * GRID_ROWS + (GRID_ROWS - 1) * GRID_COLS;
+const DEPTH_LEN = MAX_COUNT * 2;
+const RGB_LEN = MAX_COUNT * 3;
 const textDecoder = new TextDecoder();
 
 function parsePacket(buffer) {
@@ -479,8 +487,27 @@ function rebuildGeometry() {
   if (!packet || !state.intrinsics || !state.intrinsics.fx || !state.intrinsics.fy) {
     state.geometry = empty;
     state.geometryDirty = false;
+    if (renderer) renderer.setGeometry(empty);
     drawDepthThumb();
     return;
+  }
+
+  if (wasmGeometry) {
+    try {
+      const geo = rebuildGeometryWasm(packet, cols, rows);
+      state.geometry = geo;
+      state.geometryDirty = false;
+      if (renderer) renderer.setGeometry(geo);
+      if (state.view.needsReset) applyViewFromGeometry();
+      drawDepthThumb();
+      return;
+    } catch (err) {
+      wasmGeometry = null;
+      state.smooth = null;
+      state.smoothValid = null;
+      state.smoothCols = 0;
+      state.smoothPacket = null;
+    }
   }
 
   const { fx, fy, cx, cy } = state.intrinsics;
@@ -651,9 +678,130 @@ function rebuildGeometry() {
     medianZ,
   };
   state.geometryDirty = false;
+  if (renderer) renderer.setGeometry(state.geometry);
 
   if (state.view.needsReset) applyViewFromGeometry();
   drawDepthThumb();
+}
+
+function refreshWasmViews(w) {
+  if (w.views && w.buf === w.memory.buffer) return w.views;
+  const buf = w.memory.buffer;
+  const ex = w.exports;
+  w.views = {
+    depth: new Uint8Array(buf, ex.depth_ptr(), DEPTH_LEN),
+    rgb: new Uint8Array(buf, ex.rgb_ptr(), RGB_LEN),
+    verts: new Float32Array(buf, ex.verts_ptr(), MAX_COUNT * 3),
+    valid: new Uint8Array(buf, ex.valid_ptr(), MAX_COUNT),
+    colors: new Uint8Array(buf, ex.colors_ptr(), MAX_COUNT * 3),
+    zmm: new Float32Array(buf, ex.zmm_ptr(), MAX_COUNT),
+    invalidVerts: new Float32Array(buf, ex.invalid_verts_ptr(), MAX_COUNT * 3),
+    linksA: new Int32Array(buf, ex.links_a_ptr(), MAX_LINKS),
+    linksB: new Int32Array(buf, ex.links_b_ptr(), MAX_LINKS),
+    linksZ: new Float32Array(buf, ex.links_z_ptr(), MAX_LINKS),
+    mean: new Float64Array(buf, ex.mean_ptr(), 3),
+  };
+  w.buf = buf;
+  return w.views;
+}
+
+function rebuildGeometryWasm(packet, cols, rows) {
+  const w = wasmGeometry;
+  let views = refreshWasmViews(w);
+  views.depth.set(
+    new Uint8Array(state.stableDepth.buffer, state.stableDepth.byteOffset, DEPTH_LEN)
+  );
+  if (w.packet !== packet) {
+    views.rgb.set(packet.rgb);
+    w.packet = packet;
+  }
+  const intr = state.intrinsics;
+  const count = cols * rows;
+  const alpha = clamp(params.smoothing, 0, 0.9);
+  const newFrame = state.smoothPacket !== packet;
+  let smoothReset = false;
+  if (alpha <= 0) {
+    state.smooth = null;
+    state.smoothValid = null;
+    state.smoothCols = 0;
+    state.smoothPacket = null;
+  } else if (!state.smooth || state.smoothCols !== cols || state.smooth.length !== count) {
+    state.smooth = new Float32Array(count);
+    state.smoothValid = new Uint8Array(count);
+    state.smoothCols = cols;
+    state.smoothPacket = null;
+    smoothReset = true;
+  }
+  const linkCount = w.exports.build(
+    cols,
+    rows,
+    intr.fx,
+    intr.fy,
+    intr.cx,
+    intr.cy,
+    params.minDepth,
+    params.maxDepth,
+    params.discontinuity,
+    params.maxLink,
+    alpha,
+    newFrame ? 1 : 0,
+    smoothReset ? 1 : 0,
+  );
+  views = refreshWasmViews(w);
+  const validCount = w.exports.valid_count();
+  const invalidCount = w.exports.invalid_count();
+  const medianZ = w.exports.median_z();
+  const mean = [views.mean[0], views.mean[1], views.mean[2]];
+  if (alpha > 0) state.smoothPacket = packet;
+  return {
+    cols,
+    rows,
+    validCount,
+    verts: views.verts.subarray(0, count * 3),
+    valid: views.valid.subarray(0, count),
+    colors: views.colors.subarray(0, count * 3),
+    zmm: views.zmm.subarray(0, count),
+    invalidVerts: views.invalidVerts.subarray(0, invalidCount * 3),
+    invalidCount,
+    links: {
+      a: views.linksA.subarray(0, linkCount),
+      b: views.linksB.subarray(0, linkCount),
+      z: views.linksZ.subarray(0, linkCount),
+    },
+    mean,
+    medianZ,
+  };
+}
+
+function loadWasmGeometry() {
+  if (typeof WebAssembly === "undefined" || typeof fetch !== "function") {
+    els.runtimeGeometry.textContent = "js";
+    return;
+  }
+  fetch("/geom.wasm", { cache: "no-store" })
+    .then((resp) => {
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      return resp.arrayBuffer();
+    })
+    .then((bytes) => WebAssembly.instantiate(bytes, {}))
+    .then((result) => {
+      const ex = result.instance.exports;
+      if (!ex.memory) throw new Error("missing memory export");
+      const w = { exports: ex, memory: ex.memory, views: null, buf: null, packet: null };
+      refreshWasmViews(w);
+      wasmGeometry = w;
+      state.smooth = null;
+      state.smoothValid = null;
+      state.smoothCols = 0;
+      state.smoothPacket = null;
+      state.geometryDirty = true;
+      state.drawDirty = true;
+      els.runtimeGeometry.textContent = "wasm";
+    })
+    .catch(() => {
+      wasmGeometry = null;
+      els.runtimeGeometry.textContent = "js";
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -711,6 +859,14 @@ function cameraBasis() {
 }
 
 function draw() {
+  if (renderer && renderer.kind === "webgl2") {
+    renderer.draw();
+    return;
+  }
+  drawCanvas2D();
+}
+
+function drawCanvas2D() {
   const canvas = els.view;
   const rect = canvas.getBoundingClientRect();
   const cssW = Math.max(1, rect.width);
@@ -904,6 +1060,467 @@ function drawDepthThumb() {
 }
 
 // ---------------------------------------------------------------------------
+// WebGL2 renderer
+// ---------------------------------------------------------------------------
+
+const LINE_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+layout(location=1) in vec3 bPos;
+layout(location=2) in float aZ;
+uniform vec3 uEye, uFwd, uRight, uUp;
+uniform vec4 uView;
+uniform vec2 uDepthRange;
+uniform vec4 uLut[32];
+out vec4 vColor;
+void main(){
+  vec3 ra = aPos - uEye;
+  vec3 rb = bPos - uEye;
+  float za = dot(ra, uFwd);
+  float zb = dot(rb, uFwd);
+  if (za <= 0.05 || zb <= 0.05) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vColor = vec4(0.0);
+    return;
+  }
+  float hw = uView.x * 0.5;
+  float hh = uView.y * 0.5;
+  float f = uView.z;
+  float lw = uView.w;
+  vec2 pa = vec2(hw + f * dot(ra, uRight) / za, hh - f * dot(ra, uUp) / za);
+  vec2 pb = vec2(hw + f * dot(rb, uRight) / zb, hh - f * dot(rb, uUp) / zb);
+  vec2 d = pb - pa;
+  float dl = length(d);
+  vec2 dir = dl > 0.0001 ? d / dl : vec2(1.0, 0.0);
+  vec2 n = vec2(-dir.y, dir.x);
+  pa -= dir * (lw * 0.5);
+  pb += dir * (lw * 0.5);
+  float t = (gl_VertexID == 0 || gl_VertexID == 1 || gl_VertexID == 4) ? 0.0 : 1.0;
+  float s = (gl_VertexID == 0 || gl_VertexID == 2 || gl_VertexID == 3) ? -1.0 : 1.0;
+  vec2 p = mix(pa, pb, t) + n * (s * lw * 0.5);
+  gl_Position = vec4(p.x / hw - 1.0, 1.0 - p.y / hh, 0.0, 1.0);
+  float zmin = uDepthRange.x;
+  float zspan = max(1e-6, uDepthRange.y - uDepthRange.x);
+  int cb = int(clamp(floor((aZ - zmin) / zspan * 32.0), 0.0, 31.0));
+  vColor = uLut[cb];
+}`;
+
+const LINE_FS = `#version 300 es
+precision mediump float;
+in vec4 vColor;
+uniform float uAlpha;
+out vec4 outColor;
+void main(){ outColor = vec4(vColor.rgb, uAlpha); }`;
+
+const POINT_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+uniform vec3 uEye, uFwd, uRight, uUp;
+uniform vec4 uView;
+uniform vec2 uDepthRange;
+uniform vec4 uLut[32];
+out vec3 vColor;
+void main(){
+  vec3 r = aPos - uEye;
+  float z = dot(r, uFwd);
+  if (z <= 0.05) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vColor = vec3(0.0);
+    return;
+  }
+  float hw = uView.x * 0.5;
+  float hh = uView.y * 0.5;
+  float f = uView.z;
+  float ps = uView.w;
+  vec2 c = vec2(hw + f * dot(r, uRight) / z, hh - f * dot(r, uUp) / z);
+  int vi = gl_VertexID;
+  vec2 corner = vec2(
+    (vi == 2 || vi == 3 || vi == 5) ? 1.0 : -1.0,
+    (vi == 1 || vi == 3 || vi == 4) ? 1.0 : -1.0
+  );
+  vec2 p = c + corner * (ps * 0.5);
+  gl_Position = vec4(p.x / hw - 1.0, 1.0 - p.y / hh, 0.0, 1.0);
+  float zmin = uDepthRange.x;
+  float zspan = max(1e-6, uDepthRange.y - uDepthRange.x);
+  int cb = int(clamp(floor((aPos.z - zmin) / zspan * 32.0), 0.0, 31.0));
+  vColor = uLut[cb].rgb;
+}`;
+
+const POINT_FS = `#version 300 es
+precision mediump float;
+in vec3 vColor;
+out vec4 outColor;
+void main(){ outColor = vec4(vColor, 1.0); }`;
+
+const INVALID_VS = `#version 300 es
+layout(location=0) in vec3 aPos;
+uniform vec3 uEye, uFwd, uRight, uUp;
+uniform vec4 uView;
+uniform float uMarkSize;
+out vec2 vUv;
+void main(){
+  vec3 r = aPos - uEye;
+  float z = dot(r, uFwd);
+  if (z <= 0.05) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vUv = vec2(0.0);
+    return;
+  }
+  float hw = uView.x * 0.5;
+  float hh = uView.y * 0.5;
+  float f = uView.z;
+  vec2 c = vec2(hw + f * dot(r, uRight) / z, hh - f * dot(r, uUp) / z);
+  int vi = gl_VertexID;
+  vec2 corner = vec2(
+    (vi == 2 || vi == 3 || vi == 5) ? 1.0 : -1.0,
+    (vi == 1 || vi == 3 || vi == 4) ? 1.0 : -1.0
+  );
+  vec2 p = c + corner * (uMarkSize * 0.5);
+  gl_Position = vec4(p.x / hw - 1.0, 1.0 - p.y / hh, 0.0, 1.0);
+  vUv = (corner + 1.0) * 0.5;
+}`;
+
+const INVALID_FS = `#version 300 es
+precision mediump float;
+in vec2 vUv;
+uniform float uAlpha;
+out vec4 outColor;
+void main(){
+  vec2 p = (vUv - 0.5) * 7.0;
+  float d = min(abs(p.y - p.x), abs(p.y + p.x)) * 0.70710678;
+  if (d > 0.5) discard;
+  outColor = vec4(0.8509804, 0.2745098, 0.9372549, uAlpha);
+}`;
+
+function compileShader(gl, type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    const info = gl.getShaderInfoLog(shader);
+    gl.deleteShader(shader);
+    throw new Error("shader compile failed: " + info);
+  }
+  return shader;
+}
+
+function createProgram(gl, vsSource, fsSource) {
+  const vs = compileShader(gl, gl.VERTEX_SHADER, vsSource);
+  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fsSource);
+  const program = gl.createProgram();
+  gl.attachShader(program, vs);
+  gl.attachShader(program, fs);
+  gl.linkProgram(program);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const info = gl.getProgramInfoLog(program);
+    gl.deleteProgram(program);
+    throw new Error("program link failed: " + info);
+  }
+  return program;
+}
+
+function hexToRgb(hex) {
+  const value = parseInt(String(hex || "#0b0d10").slice(1), 16);
+  return [((value >> 16) & 255) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255];
+}
+
+function createWebGLRenderer(canvas) {
+  const gl = canvas.getContext("webgl2", {
+    antialias: false,
+    alpha: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+    powerPreference: "high-performance",
+  });
+  if (!gl) return null;
+
+  let lineProgram;
+  let pointProgram;
+  let invalidProgram;
+  try {
+    lineProgram = createProgram(gl, LINE_VS, LINE_FS);
+    pointProgram = createProgram(gl, POINT_VS, POINT_FS);
+    invalidProgram = createProgram(gl, INVALID_VS, INVALID_FS);
+  } catch (err) {
+    return null;
+  }
+
+  const lu = {
+    eye: gl.getUniformLocation(lineProgram, "uEye"),
+    fwd: gl.getUniformLocation(lineProgram, "uFwd"),
+    right: gl.getUniformLocation(lineProgram, "uRight"),
+    up: gl.getUniformLocation(lineProgram, "uUp"),
+    view: gl.getUniformLocation(lineProgram, "uView"),
+    depthRange: gl.getUniformLocation(lineProgram, "uDepthRange"),
+    alpha: gl.getUniformLocation(lineProgram, "uAlpha"),
+    lut: gl.getUniformLocation(lineProgram, "uLut"),
+  };
+  const pu = {
+    eye: gl.getUniformLocation(pointProgram, "uEye"),
+    fwd: gl.getUniformLocation(pointProgram, "uFwd"),
+    right: gl.getUniformLocation(pointProgram, "uRight"),
+    up: gl.getUniformLocation(pointProgram, "uUp"),
+    view: gl.getUniformLocation(pointProgram, "uView"),
+    depthRange: gl.getUniformLocation(pointProgram, "uDepthRange"),
+    lut: gl.getUniformLocation(pointProgram, "uLut"),
+  };
+  const iu = {
+    eye: gl.getUniformLocation(invalidProgram, "uEye"),
+    fwd: gl.getUniformLocation(invalidProgram, "uFwd"),
+    right: gl.getUniformLocation(invalidProgram, "uRight"),
+    up: gl.getUniformLocation(invalidProgram, "uUp"),
+    view: gl.getUniformLocation(invalidProgram, "uView"),
+    markSize: gl.getUniformLocation(invalidProgram, "uMarkSize"),
+    alpha: gl.getUniformLocation(invalidProgram, "uAlpha"),
+  };
+
+  const lineVao = gl.createVertexArray();
+  const lineVbo = gl.createBuffer();
+  gl.bindVertexArray(lineVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.enableVertexAttribArray(1);
+  gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 28, 12);
+  gl.vertexAttribDivisor(1, 1);
+  gl.enableVertexAttribArray(2);
+  gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 28, 24);
+  gl.vertexAttribDivisor(2, 1);
+
+  const pointVao = gl.createVertexArray();
+  const pointVbo = gl.createBuffer();
+  gl.bindVertexArray(pointVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.vertexAttribDivisor(0, 1);
+
+  const invalidVao = gl.createVertexArray();
+  const invalidVbo = gl.createBuffer();
+  gl.bindVertexArray(invalidVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, invalidVbo);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 12, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.bindVertexArray(null);
+
+  const lineScratch = new Float32Array(MAX_LINKS * 7);
+  const pointScratch = new Float32Array(MAX_COUNT * 3);
+  const lutScratch = new Float32Array(32 * 4);
+  const emptyFloats = lineScratch.subarray(0, 0);
+  let lineCount = 0;
+  let pointCount = 0;
+  let invalidCount = 0;
+
+  function setGeometry(geo) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
+    if (geo && geo.links && geo.links.a.length) {
+      const links = geo.links;
+      const verts = geo.verts;
+      const count = links.a.length;
+      for (let l = 0; l < count; l += 1) {
+        const a = links.a[l] * 3;
+        const b = links.b[l] * 3;
+        const o = l * 7;
+        lineScratch[o] = verts[a];
+        lineScratch[o + 1] = verts[a + 1];
+        lineScratch[o + 2] = verts[a + 2];
+        lineScratch[o + 3] = verts[b];
+        lineScratch[o + 4] = verts[b + 1];
+        lineScratch[o + 5] = verts[b + 2];
+        lineScratch[o + 6] = links.z[l];
+      }
+      lineCount = count;
+      gl.bufferData(gl.ARRAY_BUFFER, lineScratch.subarray(0, count * 7), gl.DYNAMIC_DRAW);
+    } else {
+      lineCount = 0;
+      gl.bufferData(gl.ARRAY_BUFFER, emptyFloats, gl.DYNAMIC_DRAW);
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, pointVbo);
+    if (geo && geo.valid && geo.validCount > 0) {
+      const count = geo.cols * geo.rows;
+      const verts = geo.verts;
+      const valid = geo.valid;
+      let pi = 0;
+      for (let idx = 0; idx < count; idx += 1) {
+        if (!valid[idx]) continue;
+        const o = idx * 3;
+        const d = pi * 3;
+        pointScratch[d] = verts[o];
+        pointScratch[d + 1] = verts[o + 1];
+        pointScratch[d + 2] = verts[o + 2];
+        pi += 1;
+      }
+      pointCount = pi;
+      gl.bufferData(gl.ARRAY_BUFFER, pointScratch.subarray(0, pi * 3), gl.DYNAMIC_DRAW);
+    } else {
+      pointCount = 0;
+      gl.bufferData(gl.ARRAY_BUFFER, emptyFloats, gl.DYNAMIC_DRAW);
+    }
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, invalidVbo);
+    if (geo && geo.invalidCount > 0) {
+      invalidCount = geo.invalidCount;
+      gl.bufferData(
+        gl.ARRAY_BUFFER,
+        geo.invalidVerts.subarray(0, invalidCount * 3),
+        gl.DYNAMIC_DRAW,
+      );
+    } else {
+      invalidCount = 0;
+      gl.bufferData(gl.ARRAY_BUFFER, emptyFloats, gl.DYNAMIC_DRAW);
+    }
+  }
+
+  function draw() {
+    const rect = canvas.getBoundingClientRect();
+    const cssW = Math.max(1, rect.width);
+    const cssH = Math.max(1, rect.height);
+    const dpr = window.devicePixelRatio || 1;
+    const bw = Math.round(cssW * dpr);
+    const bh = Math.round(cssH * dpr);
+    if (canvas.width !== bw || canvas.height !== bh) {
+      canvas.width = bw;
+      canvas.height = bh;
+    }
+    gl.viewport(0, 0, bw, bh);
+    const bg = hexToRgb(params.background);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    if (!params.enabled) {
+      if (els.viewOff) els.viewOff.hidden = false;
+      return;
+    }
+    if (els.viewOff) els.viewOff.hidden = true;
+
+    const geo = state.geometry;
+    if (!geo) return;
+
+    const { eye, forward, right, up } = cameraBasis();
+    const f = (0.5 * bw) / Math.tan((params.fov * Math.PI) / 360);
+    const dmin = Math.min(params.minDepth, params.maxDepth) / 1000;
+    const dmax = Math.max(params.minDepth, params.maxDepth) / 1000;
+    const lut = LUTS[params.colormap] || LUTS.turbo;
+    for (let cb = 0; cb < 32; cb += 1) {
+      const t = 1 - (cb + 0.5) / 32;
+      const rgb = lut[Math.round(clamp01(t) * 255)];
+      const o = cb * 4;
+      lutScratch[o] = rgb[0] / 255;
+      lutScratch[o + 1] = rgb[1] / 255;
+      lutScratch[o + 2] = rgb[2] / 255;
+      lutScratch[o + 3] = 1;
+    }
+
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+    if (params.showInvalid && invalidCount > 0) {
+      gl.useProgram(invalidProgram);
+      gl.uniform3f(iu.eye, eye[0], eye[1], eye[2]);
+      gl.uniform3f(iu.fwd, forward[0], forward[1], forward[2]);
+      gl.uniform3f(iu.right, right[0], right[1], right[2]);
+      gl.uniform3f(iu.up, up[0], up[1], up[2]);
+      gl.uniform4f(iu.view, bw, bh, f, 0);
+      gl.uniform1f(iu.markSize, (2 * INVALID_MARK_HALF + 1) * dpr);
+      gl.uniform1f(iu.alpha, INVALID_ALPHA);
+      gl.bindVertexArray(invalidVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, invalidCount);
+    }
+
+    if (lineCount > 0) {
+      gl.useProgram(lineProgram);
+      gl.uniform3f(lu.eye, eye[0], eye[1], eye[2]);
+      gl.uniform3f(lu.fwd, forward[0], forward[1], forward[2]);
+      gl.uniform3f(lu.right, right[0], right[1], right[2]);
+      gl.uniform3f(lu.up, up[0], up[1], up[2]);
+      gl.uniform4f(lu.view, bw, bh, f, params.lineWidth * dpr);
+      gl.uniform2f(lu.depthRange, dmin, dmax);
+      gl.uniform1f(lu.alpha, params.lineAlpha);
+      gl.uniform4fv(lu.lut, lutScratch);
+      gl.bindVertexArray(lineVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, lineCount);
+    }
+
+    if (params.showPoints && pointCount > 0) {
+      gl.useProgram(pointProgram);
+      gl.uniform3f(pu.eye, eye[0], eye[1], eye[2]);
+      gl.uniform3f(pu.fwd, forward[0], forward[1], forward[2]);
+      gl.uniform3f(pu.right, right[0], right[1], right[2]);
+      gl.uniform3f(pu.up, up[0], up[1], up[2]);
+      gl.uniform4f(pu.view, bw, bh, f, clamp(params.pointSize, 1, 4) * dpr);
+      gl.uniform2f(pu.depthRange, dmin, dmax);
+      gl.uniform4fv(pu.lut, lutScratch);
+      gl.bindVertexArray(pointVao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, pointCount);
+    }
+    gl.bindVertexArray(null);
+  }
+
+  function snapshot(callback) {
+    const w = canvas.width;
+    const h = canvas.height;
+    const pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const flipped = new Uint8ClampedArray(w * h * 4);
+    const rowBytes = w * 4;
+    for (let y = 0; y < h; y += 1) {
+      const src = (h - 1 - y) * rowBytes;
+      flipped.set(pixels.subarray(src, src + rowBytes), y * rowBytes);
+    }
+    const out = document.createElement("canvas");
+    out.width = w;
+    out.height = h;
+    const octx = out.getContext("2d");
+    octx.putImageData(new ImageData(flipped, w, h), 0, 0);
+    if (!params.enabled) {
+      const dpr = window.devicePixelRatio || 1;
+      octx.fillStyle = "rgba(221, 227, 234, 0.7)";
+      octx.font = "600 " + 20 * dpr + "px system-ui, sans-serif";
+      octx.textAlign = "center";
+      octx.textBaseline = "middle";
+      octx.fillText("Wireframe off", w / 2, h / 2);
+    }
+    out.toBlob(callback, "image/png");
+  }
+
+  return { kind: "webgl2", setGeometry, draw, snapshot };
+}
+
+function initRenderer() {
+  const forced = new URLSearchParams(location.search).get("renderer");
+  if (forced !== "canvas2d" && typeof WebGL2RenderingContext !== "undefined") {
+    const glr = createWebGLRenderer(els.view);
+    if (glr) {
+      renderer = glr;
+      els.runtimeRenderer.textContent = renderer.kind;
+      return;
+    }
+    const fresh = els.view.cloneNode(false);
+    els.view.replaceWith(fresh);
+    els.view = fresh;
+  }
+  ctx = els.view.getContext("2d");
+  renderer = {
+    kind: "canvas2d",
+    setGeometry() {},
+    draw() {
+      drawCanvas2D();
+    },
+  };
+  els.runtimeRenderer.textContent = renderer.kind;
+}
+
+function renderBuild(info) {
+  const commit = info && info.build && info.build.commit;
+  els.runtimeBuild.textContent = commit || "unknown";
+}
+
+// ---------------------------------------------------------------------------
 // WebSocket
 // ---------------------------------------------------------------------------
 
@@ -1042,6 +1659,7 @@ function handleHello(text) {
   state.device = hello.device || null;
   setBadge(hello.state);
   setErrors(hello.error, hello.frame_error);
+  renderBuild(hello);
   renderDevice(hello);
   adoptDepthConfig(hello.depth_config);
   state.geometryDirty = true;
@@ -1084,6 +1702,7 @@ async function pollHealth() {
     setErrors(health.error, health.frame_error);
     if (health.device) state.device = health.device;
     if (health.grid) state.grid = health.grid;
+    renderBuild(health);
     renderDevice(health);
     renderEsp32(health.esp32);
     adoptDepthConfig(health.depth_config);
@@ -1354,14 +1973,16 @@ function downloadBlob(blob, filename) {
 function savePng() {
   draw();
   state.drawTimes.push(performance.now());
-  els.view.toBlob((blob) => {
+  const handleBlob = (blob) => {
     if (!blob) {
       setMessage("PNG export failed");
       return;
     }
     downloadBlob(blob, "wireframe-" + isoStamp() + ".png");
     setMessage("saved PNG");
-  }, "image/png");
+  };
+  if (renderer && renderer.kind === "webgl2") renderer.snapshot(handleBlob);
+  else els.view.toBlob(handleBlob, "image/png");
 }
 
 function exportPly() {
@@ -1489,6 +2110,8 @@ function pointerSpread() {
   return Math.hypot(values[0].x - values[1].x, values[0].y - values[1].y);
 }
 
+initRenderer();
+
 els.view.addEventListener("pointerdown", (event) => {
   els.view.setPointerCapture(event.pointerId);
   pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1614,5 +2237,6 @@ refreshPresetSelect();
 setBadge("starting");
 pollHealth();
 setInterval(pollHealth, 1000);
+loadWasmGeometry();
 connectWS();
 requestAnimationFrame(frame);
