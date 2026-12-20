@@ -88,7 +88,8 @@ The container uses Python 3.12, which the `depthai==3.13.0` wheel supports.
   `F` toggles fullscreen. Shortcuts do nothing while a text field, select, button, or
   editable element has focus.
 - The banner under the header shows the running project and server commit hash from
-  `build.project` / `build.commit` in the WebSocket `hello` and `/healthz`.
+  `build.project` / `build.commit` in the WebSocket `hello` and `/healthz`. Fullscreen
+  shows only the stage, so the header and banner are hidden while fullscreen is active.
 - The header switch enables/disables wireframe packets for **this** page only. A second
   tab keeps its own enabled state.
 - `Controls` collapses the right panel; `Fullscreen` fills the viewport.

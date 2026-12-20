@@ -206,7 +206,8 @@ Headless Chromium (`wireframe-proof` tab) against the live HostNode server:
   `/healthz`; both PNG/PLY export buttons remain present (artifacts above are from the
   earlier proof run).
 - The page banner renders `project 3d_wireframe_v3` and the commit hash supplied in
-  `OAK3D_COMMIT` through `hello`/`/healthz` `build` metadata.
+  `OAK3D_COMMIT` through `hello`/`/healthz` `build` metadata. Fullscreen targets the
+  stage only, so the banner is hidden in fullscreen.
 
 ## Notes and limits
 
