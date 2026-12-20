@@ -1,7 +1,7 @@
 //! DepthAI v3.12 capture graph and latest-wins frame service.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -11,16 +11,15 @@ use depthai::common::{CameraBoardSocket, ImageFrameType, ResizeMode};
 use depthai::output::{Input, Output};
 use depthai::pipeline::Node;
 use depthai::{
-    Colormap, Device, DevicePlatform, ImageManipNode, ImageManipResizeMode, InputQueue, Pipeline,
-    SPIOutNode, StereoDepthNode, StereoFilterConfig, StereoPresetMode, VideoEncoderNode,
-    VideoEncoderProfile,
+    Colormap, Datatype, Device, DevicePlatform, ImageManipNode, ImageManipResizeMode, InputQueue,
+    MessageQueue, Pipeline, SPIOutNode, StereoDepthNode, StereoFilterConfig, StereoPresetMode,
+    VideoEncoderNode, VideoEncoderProfile,
 };
 use serde::Serialize;
 use tokio::sync::broadcast;
 
-use crate::packet::{
-    FrameView, GRID_H, GRID_W, PacketMeta, SRC_H, SRC_W, encode_packet,
-};
+use crate::packet::{GRID_H, GRID_W, SRC_H, SRC_W};
+use crate::wireframe_node::{NodeDiagnostics, PacketClock, WireframeHostNode};
 
 pub const GRID_STRIDE: u32 = 4;
 
@@ -353,6 +352,42 @@ impl DepthConfigUpdate {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StabilizationConfig {
+    pub validity_hold: u8,
+}
+
+impl Default for StabilizationConfig {
+    fn default() -> Self {
+        Self { validity_hold: 2 }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StabilizationConfigUpdate {
+    pub validity_hold: Option<serde_json::Value>,
+}
+
+fn normalize_validity_hold(value: &serde_json::Value) -> u8 {
+    let Some(number) = value.as_f64() else {
+        return 2;
+    };
+    if !number.is_finite() {
+        return 2;
+    }
+    number.round().clamp(0.0, 5.0) as u8
+}
+
+impl StabilizationConfigUpdate {
+    pub fn apply(self, current: StabilizationConfig) -> StabilizationConfig {
+        let validity_hold = match self.validity_hold.as_ref() {
+            None | Some(serde_json::Value::Null) => current.validity_hold,
+            Some(value) => normalize_validity_hold(value),
+        };
+        StabilizationConfig { validity_hold }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Intrinsics {
     pub fx: f64,
@@ -402,6 +437,7 @@ pub struct Status {
     pub intrinsics: Option<Intrinsics>,
     pub grid: Grid,
     pub depth_config: DepthConfig,
+    pub stabilization: StabilizationConfig,
     pub frames_sent: u64,
     pub fps: f64,
     pub subscribers: usize,
@@ -418,6 +454,7 @@ impl Default for Status {
             intrinsics: None,
             grid: Grid::default(),
             depth_config: DepthConfig::default(),
+            stabilization: StabilizationConfig::default(),
             frames_sent: 0,
             fps: 0.0,
             subscribers: 0,
@@ -430,7 +467,8 @@ struct Shared {
     status: RwLock<Status>,
     stop: AtomicBool,
     reconnect: AtomicBool,
-    enabled_subscribers: AtomicUsize,
+    enabled_subscribers: Arc<AtomicUsize>,
+    stabilization_hold: Arc<AtomicU8>,
     preview_subscribers: AtomicUsize,
     frames_tx: broadcast::Sender<Bytes>,
     preview_tx: broadcast::Sender<Bytes>,
@@ -443,11 +481,13 @@ impl Shared {
     fn new(status: Status) -> Self {
         let (frames_tx, _) = broadcast::channel(1);
         let (preview_tx, _) = broadcast::channel(1);
+        let stabilization_hold = Arc::new(AtomicU8::new(status.stabilization.validity_hold));
         Self {
             status: RwLock::new(status),
             stop: AtomicBool::new(false),
             reconnect: AtomicBool::new(false),
-            enabled_subscribers: AtomicUsize::new(0),
+            enabled_subscribers: Arc::new(AtomicUsize::new(0)),
+            stabilization_hold,
             preview_subscribers: AtomicUsize::new(0),
             frames_tx,
             preview_tx,
@@ -608,10 +648,10 @@ impl CaptureHandle {
         let status = self.health();
         serde_json::to_value(Hello {
             kind: "hello",
-            protocol: 1,
+            protocol: 2,
             status: &status,
         })
-        .unwrap_or_else(|_| serde_json::json!({"type": "hello", "protocol": 1}))
+        .unwrap_or_else(|_| serde_json::json!({"type": "hello", "protocol": 2}))
     }
 
     pub fn request_reconnect(&self) {
@@ -633,6 +673,21 @@ impl CaptureHandle {
 
     pub fn current_depth_config(&self) -> DepthConfig {
         self.shared.current_depth_config()
+    }
+
+    pub fn set_stabilization_config(
+        &self,
+        update: StabilizationConfigUpdate,
+    ) -> StabilizationConfig {
+        let config = self.shared.write_status(|status| {
+            let next = update.apply(status.stabilization);
+            status.stabilization = next;
+            next
+        });
+        self.shared
+            .stabilization_hold
+            .store(config.validity_hold, Ordering::SeqCst);
+        config
     }
 
     pub fn stop(&self) {
@@ -713,6 +768,11 @@ impl CaptureHandle {
     }
 
     #[cfg(test)]
+    pub fn stabilization_hold(&self) -> u8 {
+        self.shared.stabilization_hold.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
     pub fn pending_depth_config(&self) -> Option<DepthConfig> {
         *self
             .shared
@@ -782,11 +842,11 @@ impl BuildFailure {
 struct SessionParts {
     device: Option<Device>,
     pipeline: Option<Pipeline>,
-    depth_q: Option<OutputQueue>,
-    rgb_q: Option<OutputQueue>,
+    host_q: Option<MessageQueue>,
     preview_q: Option<OutputQueue>,
     config_q: Option<InputQueue>,
     stereo_node: Option<StereoDepthNode>,
+    node_diag: Option<Arc<Mutex<NodeDiagnostics>>>,
     outputs: Vec<Output>,
     inputs: Vec<Input>,
     nodes: Vec<Node>,
@@ -795,11 +855,11 @@ struct SessionParts {
 struct ActiveSession {
     device: Device,
     pipeline: Pipeline,
-    depth_q: OutputQueue,
-    rgb_q: OutputQueue,
+    host_q: MessageQueue,
     preview_q: OutputQueue,
     config_q: InputQueue,
     stereo_node: StereoDepthNode,
+    node_diag: Arc<Mutex<NodeDiagnostics>>,
     outputs: Vec<Output>,
     inputs: Vec<Input>,
     nodes: Vec<Node>,
@@ -810,11 +870,11 @@ impl ActiveSession {
         let ActiveSession {
             device,
             pipeline,
-            depth_q,
-            rgb_q,
+            host_q,
             preview_q,
             config_q,
             stereo_node,
+            node_diag,
             outputs,
             inputs,
             nodes,
@@ -823,10 +883,10 @@ impl ActiveSession {
             eprintln!("pipeline stop error: {error}");
         }
         drop(config_q);
-        drop(depth_q);
-        drop(rgb_q);
+        drop(host_q);
         drop(preview_q);
         drop(stereo_node);
+        drop(node_diag);
         drop(outputs);
         drop(inputs);
         drop(nodes);
@@ -843,11 +903,11 @@ impl SessionParts {
         Self {
             device: Some(device),
             pipeline: None,
-            depth_q: None,
-            rgb_q: None,
+            host_q: None,
             preview_q: None,
             config_q: None,
             stereo_node: None,
+            node_diag: None,
             outputs: Vec::new(),
             inputs: Vec::new(),
             nodes: Vec::new(),
@@ -861,10 +921,10 @@ impl SessionParts {
             }
         }
         drop(self.config_q.take());
-        drop(self.depth_q.take());
-        drop(self.rgb_q.take());
+        drop(self.host_q.take());
         drop(self.preview_q.take());
         drop(self.stereo_node.take());
+        drop(self.node_diag.take());
         let outputs = std::mem::take(&mut self.outputs);
         drop(outputs);
         let inputs = std::mem::take(&mut self.inputs);
@@ -891,11 +951,11 @@ impl SessionParts {
                 .pipeline
                 .take()
                 .expect("session pipeline present after build"),
-            depth_q: self.depth_q.take().expect("depth queue created"),
-            rgb_q: self.rgb_q.take().expect("rgb queue created"),
+            host_q: self.host_q.take().expect("host queue created"),
             preview_q: self.preview_q.take().expect("preview queue created"),
             config_q: self.config_q.take().expect("config queue created"),
             stereo_node: self.stereo_node.take().expect("stereo node present"),
+            node_diag: self.node_diag.take().expect("node diagnostics present"),
             outputs: std::mem::take(&mut self.outputs),
             inputs: std::mem::take(&mut self.inputs),
             nodes: std::mem::take(&mut self.nodes),
@@ -907,8 +967,18 @@ impl SessionParts {
         fps: f32,
         align: AlignMode,
         depth_config: DepthConfig,
+        clock: Arc<Mutex<PacketClock>>,
+        enabled_subscribers: Arc<AtomicUsize>,
+        stabilization_hold: Arc<AtomicU8>,
     ) -> Result<Self, BuildFailure> {
-        if let Err(failure) = self.build_inner(fps, align, depth_config) {
+        if let Err(failure) = self.build_inner(
+            fps,
+            align,
+            depth_config,
+            clock,
+            enabled_subscribers,
+            stabilization_hold,
+        ) {
             self.teardown();
             return Err(failure);
         }
@@ -933,6 +1003,9 @@ impl SessionParts {
         fps: f32,
         align: AlignMode,
         depth_config: DepthConfig,
+        clock: Arc<Mutex<PacketClock>>,
+        enabled_subscribers: Arc<AtomicUsize>,
+        stabilization_hold: Arc<AtomicU8>,
     ) -> Result<(), BuildFailure> {
         let device = self.device.as_ref().expect("device present");
         let pipeline = Pipeline::new()
@@ -1126,14 +1199,52 @@ impl SessionParts {
         self.outputs.push(manip_out.clone());
         self.nodes.push(manip.as_node().clone());
 
-        let depth_q = depth_out
-            .create_queue(4, false)
-            .map_err(|e| BuildFailure::new(format!("depth queue: {e}")))?;
-        self.depth_q = Some(depth_q);
-        let rgb_q = manip_out
-            .create_queue(4, false)
-            .map_err(|e| BuildFailure::new(format!("rgb queue: {e}")))?;
-        self.rgb_q = Some(rgb_q);
+        let node_diag = Arc::new(Mutex::new(NodeDiagnostics::default()));
+        let host_node = pipeline
+            .create_host_node(WireframeHostNode::new(
+                clock,
+                enabled_subscribers,
+                stabilization_hold,
+                Arc::clone(&node_diag),
+            ))
+            .map_err(|e| BuildFailure::new(format!("host node: {e}")))?;
+        let host_depth_input = host_node
+            .input("depth")
+            .map_err(|e| BuildFailure::new(format!("host node depth input: {e}")))?;
+        host_depth_input
+            .set_blocking(false)
+            .map_err(|e| BuildFailure::new(format!("host node depth input blocking: {e}")))?;
+        host_depth_input
+            .set_max_size(1)
+            .map_err(|e| BuildFailure::new(format!("host node depth input max size: {e}")))?;
+        depth_out
+            .link(&host_depth_input)
+            .map_err(|e| BuildFailure::new(format!("host node depth link: {e}")))?;
+        self.inputs.push(host_depth_input);
+        let host_rgb_input = host_node
+            .input("rgb")
+            .map_err(|e| BuildFailure::new(format!("host node rgb input: {e}")))?;
+        host_rgb_input
+            .set_blocking(false)
+            .map_err(|e| BuildFailure::new(format!("host node rgb input blocking: {e}")))?;
+        host_rgb_input
+            .set_max_size(1)
+            .map_err(|e| BuildFailure::new(format!("host node rgb input max size: {e}")))?;
+        manip_out
+            .link(&host_rgb_input)
+            .map_err(|e| BuildFailure::new(format!("host node rgb link: {e}")))?;
+        self.inputs.push(host_rgb_input);
+        let host_out = host_node
+            .out()
+            .map_err(|e| BuildFailure::new(format!("host node output: {e}")))?;
+        let host_q = host_out
+            .create_message_queue(4, false)
+            .map_err(|e| BuildFailure::new(format!("host queue: {e}")))?;
+        self.outputs.push(host_out);
+        self.nodes.push(host_node.as_node().clone());
+        self.host_q = Some(host_q);
+        self.node_diag = Some(node_diag);
+
         let preview_q = bitstream
             .create_queue(4, false)
             .map_err(|e| BuildFailure::new(format!("preview queue: {e}")))?;
@@ -1293,10 +1404,21 @@ fn check_after_blocking(
     Ok(session)
 }
 
-fn attempt_session(shared: &Shared, fps: f32) -> Result<(ActiveSession, DeviceMeta), Abort> {
+fn attempt_session(
+    shared: &Shared,
+    fps: f32,
+    clock: &Arc<Mutex<PacketClock>>,
+) -> Result<(ActiveSession, DeviceMeta), Abort> {
     let depth_config = shared.current_depth_config();
     let (device, meta) = open_verified_device(shared)?;
-    match SessionParts::new(device).build(fps, AlignMode::InputAlignTo, depth_config) {
+    match SessionParts::new(device).build(
+        fps,
+        AlignMode::InputAlignTo,
+        depth_config,
+        Arc::clone(clock),
+        shared.enabled_subscribers.clone(),
+        shared.stabilization_hold.clone(),
+    ) {
         Ok(parts) => {
             let session = check_after_blocking(shared, parts.into_active())?;
             Ok((session, meta))
@@ -1313,7 +1435,14 @@ fn attempt_session(shared: &Shared, fps: f32) -> Result<(ActiveSession, DeviceMe
                     "inputAlignTo was rejected at pipeline start; retrying once with CAM_A depth_align"
                 );
                 let (device, meta) = open_verified_device(shared)?;
-                match SessionParts::new(device).build(fps, AlignMode::DepthAlignCamA, depth_config) {
+                match SessionParts::new(device).build(
+                    fps,
+                    AlignMode::DepthAlignCamA,
+                    depth_config,
+                    Arc::clone(clock),
+                    shared.enabled_subscribers.clone(),
+                    shared.stabilization_hold.clone(),
+                ) {
                     Ok(parts) => {
                         let session = check_after_blocking(shared, parts.into_active())?;
                         Ok((session, meta))
@@ -1350,61 +1479,15 @@ fn drain_queue(queue: &OutputQueue) -> Result<(Option<ImageFrame>, u64), String>
     Ok((newest, replaced))
 }
 
-struct NewestFrames {
-    depth: Option<ImageFrame>,
-    rgb: Option<ImageFrame>,
-    depth_fresh: bool,
-    rgb_fresh: bool,
-    depth_dropped: u64,
-    rgb_dropped: u64,
-}
-
-impl NewestFrames {
-    fn new() -> Self {
-        Self {
-            depth: None,
-            rgb: None,
-            depth_fresh: false,
-            rgb_fresh: false,
-            depth_dropped: 0,
-            rgb_dropped: 0,
+fn drain_host_queue(queue: &MessageQueue) -> Result<Option<Datatype>, String> {
+    let mut newest = None;
+    loop {
+        match queue.try_get().map_err(|e| format!("host queue poll: {e}"))? {
+            Some(message) => newest = Some(message),
+            None => break,
         }
     }
-
-    fn ingest_depth(&mut self, frame: Option<ImageFrame>, replaced: u64, enabled: bool) {
-        if enabled {
-            self.depth_dropped += replaced;
-        }
-        if let Some(frame) = frame {
-            if enabled && self.depth_fresh && self.depth.is_some() {
-                self.depth_dropped += 1;
-            }
-            self.depth = Some(frame);
-            self.depth_fresh = true;
-        }
-    }
-
-    fn ingest_rgb(&mut self, frame: Option<ImageFrame>, replaced: u64, enabled: bool) {
-        if enabled {
-            self.rgb_dropped += replaced;
-        }
-        if let Some(frame) = frame {
-            if enabled && self.rgb_fresh && self.rgb.is_some() {
-                self.rgb_dropped += 1;
-            }
-            self.rgb = Some(frame);
-            self.rgb_fresh = true;
-        }
-    }
-
-    fn clear(&mut self) {
-        self.depth = None;
-        self.rgb = None;
-        self.depth_fresh = false;
-        self.rgb_fresh = false;
-        self.depth_dropped = 0;
-        self.rgb_dropped = 0;
-    }
+    Ok(newest)
 }
 
 fn prune_timestamps(timestamps: &mut VecDeque<Instant>, now: Instant) {
@@ -1414,52 +1497,24 @@ fn prune_timestamps(timestamps: &mut VecDeque<Instant>, now: Instant) {
     }
 }
 
-fn encode_from_frames(
-    meta: PacketMeta,
-    depth: &ImageFrame,
-    rgb: &ImageFrame,
-) -> Result<Vec<u8>, String> {
-    if depth.format() != Some(ImageFrameType::RAW16)
-        || depth.width() != SRC_W
-        || depth.height() != SRC_H
-    {
-        return Err(format!(
-            "depth: observed {}; expected {SRC_W}x{SRC_H} RAW16",
-            depth.describe()
-        ));
-    }
-    if rgb.format() != Some(ImageFrameType::RGB888i)
-        || rgb.width() != GRID_W
-        || rgb.height() != GRID_H
-    {
-        return Err(format!(
-            "rgb: observed {}; expected {GRID_W}x{GRID_H} RGB888i",
-            rgb.describe()
-        ));
-    }
-    let depth_bytes = depth
-        .as_bytes()
-        .map_err(|e| format!("depth bytes: {e}"))?;
-    let depth_stride = depth.stride().map_err(|e| format!("depth stride: {e}"))? as usize;
-    let rgb_bytes = rgb.as_bytes().map_err(|e| format!("rgb bytes: {e}"))?;
-    let rgb_stride = rgb.stride().map_err(|e| format!("rgb stride: {e}"))? as usize;
+struct FrameErrorLog {
+    last_log: Option<Instant>,
+}
 
-    encode_packet(
-        meta,
-        FrameView {
-            data: depth_bytes,
-            width: depth.width(),
-            height: depth.height(),
-            stride_bytes: depth_stride,
-        },
-        FrameView {
-            data: rgb_bytes,
-            width: rgb.width(),
-            height: rgb.height(),
-            stride_bytes: rgb_stride,
-        },
-    )
-    .map_err(|e| e.to_string())
+impl FrameErrorLog {
+    fn new() -> Self {
+        Self { last_log: None }
+    }
+
+    fn log_if_due(&mut self, message: &str, now: Instant) {
+        let due = self
+            .last_log
+            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1));
+        if due {
+            self.last_log = Some(now);
+            eprintln!("frame error: {message}");
+        }
+    }
 }
 
 fn apply_depth_config(session: &ActiveSession, config: DepthConfig) {
@@ -1490,15 +1545,14 @@ fn apply_depth_config(session: &ActiveSession, config: DepthConfig) {
 fn run_loop(
     shared: &Shared,
     session: &ActiveSession,
-    seq: &mut u64,
     frames_sent: &mut u64,
     timestamps: &mut VecDeque<Instant>,
-    newest: &mut NewestFrames,
 ) -> LoopOutcome {
-    let started = Instant::now();
     apply_depth_config(session, shared.current_depth_config());
-    let mut last_frame_error_log: Option<Instant> = None;
+    let mut frame_error_log = FrameErrorLog::new();
     let mut last_reported_fps: Option<f64> = None;
+    let mut reported_frame_error: Option<String> = None;
+    let mut watchdog_anchor: Option<Instant> = None;
 
     loop {
         if shared.stop.load(Ordering::SeqCst) {
@@ -1512,11 +1566,7 @@ fn run_loop(
             apply_depth_config(session, config);
         }
 
-        let (new_depth, depth_replaced) = match drain_queue(&session.depth_q) {
-            Ok(value) => value,
-            Err(message) => return LoopOutcome::Error(message),
-        };
-        let (new_rgb, rgb_replaced) = match drain_queue(&session.rgb_q) {
+        let newest_host = match drain_host_queue(&session.host_q) {
             Ok(value) => value,
             Err(message) => return LoopOutcome::Error(message),
         };
@@ -1524,10 +1574,6 @@ fn run_loop(
             Ok(value) => value,
             Err(message) => return LoopOutcome::Error(message),
         };
-
-        let enabled = shared.enabled_subscribers.load(Ordering::SeqCst) > 0;
-        newest.ingest_depth(new_depth, depth_replaced, enabled);
-        newest.ingest_rgb(new_rgb, rgb_replaced, enabled);
 
         if let Some(frame) = new_preview.as_ref() {
             if shared.preview_subscribers.load(Ordering::SeqCst) > 0 {
@@ -1540,48 +1586,85 @@ fn run_loop(
             }
         }
 
-        if enabled && newest.depth_fresh && newest.rgb_fresh {
-            if let (Some(depth_frame), Some(rgb_frame)) =
-                (newest.depth.as_ref(), newest.rgb.as_ref())
-            {
+        let enabled = shared.enabled_subscribers.load(Ordering::SeqCst) > 0;
+        if enabled {
+            if watchdog_anchor.is_none() {
+                watchdog_anchor = Some(Instant::now());
+            }
+        } else {
+            watchdog_anchor = None;
+        }
+
+        if enabled {
+            if let Some(message) = newest_host {
                 let now = Instant::now();
                 prune_timestamps(timestamps, now);
-                let fps_before = timestamps.len() as f64;
-                let meta = PacketMeta {
-                    seq: *seq,
-                    t_ms: started.elapsed().as_millis() as u64,
-                    fps: fps_before,
-                    dropped: newest.depth_dropped + newest.rgb_dropped,
+                let result = match message.as_buffer() {
+                    Ok(Some(buffer)) => buffer
+                        .to_vec()
+                        .map_err(|error| format!("host buffer copy: {error}")),
+                    Ok(None) => Err("host queue: non-buffer message".to_string()),
+                    Err(error) => Err(format!("host queue buffer: {error}")),
                 };
-                match encode_from_frames(meta, depth_frame, rgb_frame) {
+                match result {
                     Ok(packet) => {
                         let bytes = Bytes::from(packet);
                         let _ = shared.frames_tx.send(bytes);
                         *frames_sent += 1;
-                        *seq += 1;
                         timestamps.push_back(now);
                         prune_timestamps(timestamps, now);
                         let fps_after = timestamps.len() as f64;
                         shared.update_frame_success(*frames_sent, fps_after);
                         last_reported_fps = Some(fps_after);
+                        reported_frame_error = None;
+                        watchdog_anchor = Some(now);
                     }
                     Err(message) => {
-                        let now = Instant::now();
-                        let should_log = last_frame_error_log
-                            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1));
-                        if should_log {
-                            last_frame_error_log = Some(now);
-                            eprintln!("frame error: {message}");
-                        }
-                        shared.update_frame_error(message, fps_before);
+                        let fps_before = timestamps.len() as f64;
+                        frame_error_log.log_if_due(&message, now);
+                        shared.update_frame_error(message.clone(), fps_before);
                         last_reported_fps = Some(fps_before);
+                        reported_frame_error = Some(message);
+                        watchdog_anchor = Some(now);
                     }
                 }
             }
-            newest.depth_fresh = false;
-            newest.rgb_fresh = false;
-            newest.depth_dropped = 0;
-            newest.rgb_dropped = 0;
+        }
+
+        let diagnostics_error = {
+            let diagnostics = session
+                .node_diag
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            diagnostics.last_error.clone()
+        };
+        let diagnostics_present = diagnostics_error.is_some();
+        if let Some(message) = diagnostics_error {
+            let now = Instant::now();
+            frame_error_log.log_if_due(&message, now);
+            if reported_frame_error.as_deref() != Some(message.as_str()) {
+                let fps_now = timestamps.len() as f64;
+                shared.update_frame_error(message.clone(), fps_now);
+                last_reported_fps = Some(fps_now);
+                reported_frame_error = Some(message);
+            }
+        }
+
+        if enabled && !diagnostics_present {
+            let now = Instant::now();
+            if let Some(anchor) = watchdog_anchor {
+                if now.duration_since(anchor) >= Duration::from_secs(2) {
+                    let message =
+                        "no synchronized depth/RGB frames from host node for 2s".to_string();
+                    frame_error_log.log_if_due(&message, now);
+                    if reported_frame_error.as_deref() != Some(message.as_str()) {
+                        let fps_now = timestamps.len() as f64;
+                        shared.update_frame_error(message.clone(), fps_now);
+                        last_reported_fps = Some(fps_now);
+                        reported_frame_error = Some(message);
+                    }
+                }
+            }
         }
 
         let now = Instant::now();
@@ -1611,13 +1694,13 @@ fn wait_before_retry(shared: &Shared) {
 }
 
 fn capture_thread_main(shared: Arc<Shared>, fps: f32) {
-    let mut seq: u64 = 0;
     let mut frames_sent: u64 = 0;
     let mut timestamps: VecDeque<Instant> = VecDeque::new();
+    let clock = Arc::new(Mutex::new(PacketClock::new()));
 
     'outer: while !shared.stop.load(Ordering::SeqCst) {
         shared.reconnect.store(false, Ordering::SeqCst);
-        match attempt_session(&shared, fps) {
+        match attempt_session(&shared, fps, &clock) {
             Ok((session, meta)) => {
                 let connect_name = meta.name.clone();
                 let connect_mxid = meta.mxid.clone();
@@ -1626,17 +1709,9 @@ fn capture_thread_main(shared: Arc<Shared>, fps: f32) {
                 println!("grid {GRID_W}x{GRID_H} stride {GRID_STRIDE}");
                 println!("SPIOut: spipreview bus 0");
 
-                let mut newest = NewestFrames::new();
-                let outcome = run_loop(
-                    &shared,
-                    &session,
-                    &mut seq,
-                    &mut frames_sent,
-                    &mut timestamps,
-                    &mut newest,
-                );
+                let outcome =
+                    run_loop(&shared, &session, &mut frames_sent, &mut timestamps);
                 session.teardown();
-                newest.clear();
                 match outcome {
                     LoopOutcome::Stopped => break 'outer,
                     LoopOutcome::Reconnect => {
@@ -2031,5 +2106,78 @@ mod tests {
         assert_eq!(second, second_expected);
         assert_eq!(capture.pending_depth_config(), Some(second_expected));
         assert_eq!(capture.health().depth_config, second_expected);
+    }
+
+    #[test]
+    fn stabilization_config_update_normalization_table() {
+        let current = StabilizationConfig { validity_hold: 4 };
+        let apply = |value: Option<serde_json::Value>| {
+            StabilizationConfigUpdate { validity_hold: value }
+                .apply(current)
+                .validity_hold
+        };
+
+        // Missing and null keep the current value.
+        assert_eq!(apply(None), 4);
+        assert_eq!(apply(Some(json!(null))), 4);
+
+        // Finite numbers round to the nearest integer and clamp to 0..=5.
+        assert_eq!(apply(Some(json!(0))), 0);
+        assert_eq!(apply(Some(json!(5))), 5);
+        assert_eq!(apply(Some(json!(9))), 5);
+        assert_eq!(apply(Some(json!(-2))), 0);
+        assert_eq!(apply(Some(json!(2.4))), 2);
+        assert_eq!(apply(Some(json!(2.5))), 3);
+        assert_eq!(apply(Some(json!(2.6))), 3);
+        assert_eq!(apply(Some(json!(-0.4))), 0);
+        assert_eq!(apply(Some(json!(7.2))), 5);
+
+        // Malformed non-number values normalize to the default 2.
+        for bad in [
+            json!("3"),
+            json!(true),
+            json!([3]),
+            json!({"validity_hold": 3}),
+        ] {
+            assert_eq!(apply(Some(bad.clone())), 2, "validity_hold value {bad}");
+        }
+        assert_eq!(StabilizationConfig::default().validity_hold, 2);
+    }
+
+    #[test]
+    fn set_stabilization_config_updates_health_hello_and_atomic() {
+        let capture = CaptureHandle::mock();
+        let default = json!({"validity_hold": 2});
+        assert_eq!(
+            serde_json::to_value(capture.health().stabilization).unwrap(),
+            default
+        );
+        assert_eq!(capture.stabilization_hold(), 2);
+        let hello = capture.hello();
+        assert_eq!(hello["protocol"], 2);
+        assert_eq!(hello["stabilization"], default);
+
+        let updated = capture.set_stabilization_config(StabilizationConfigUpdate {
+            validity_hold: Some(json!(4)),
+        });
+        assert_eq!(updated.validity_hold, 4);
+        assert_eq!(capture.stabilization_hold(), 4);
+        assert_eq!(
+            serde_json::to_value(capture.health().stabilization).unwrap(),
+            json!({"validity_hold": 4})
+        );
+        assert_eq!(capture.hello()["stabilization"]["validity_hold"], 4);
+        assert_eq!(capture.health().state, "starting");
+
+        let normalized = capture.set_stabilization_config(StabilizationConfigUpdate {
+            validity_hold: Some(json!("bogus")),
+        });
+        assert_eq!(normalized.validity_hold, 2);
+        assert_eq!(capture.stabilization_hold(), 2);
+
+        let kept = capture.set_stabilization_config(StabilizationConfigUpdate {
+            validity_hold: Some(json!(null)),
+        });
+        assert_eq!(kept.validity_hold, 2);
     }
 }

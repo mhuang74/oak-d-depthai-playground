@@ -34,6 +34,8 @@
     <span>coverage</span><span id="hud-coverage">0.0%</span>
     <span>invalid</span><span id="hud-invalid">0</span>
     <span>dropped</span><span id="hud-dropped">0</span>
+    <span>sync</span><span id="hud-sync">-</span>
+    <span>held</span><span id="hud-held">0</span>
   </div>
 
   <div id="previews">
@@ -120,8 +122,8 @@
       </div>
       <div class="row">
         <label for="param-validityHold">Validity hold (frames)</label>
-        <input type="range" id="param-validityHold" data-param="validityHold" min="0" max="5" step="1">
-        <span class="value" id="value-validityHold">2</span>
+        <input type="range" id="param-validityHold" data-stabilization="validity_hold" min="0" max="5" step="1">
+        <span class="value" id="value-validity_hold">2</span>
       </div>
       <div class="row">
         <label for="param-discontinuity">Discontinuity (mm)</label>

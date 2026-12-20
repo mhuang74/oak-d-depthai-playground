@@ -16,7 +16,9 @@ use serde_json::Value;
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::capture::{CaptureHandle, DepthConfigUpdate, FrameGuard, PreviewGuard};
+use crate::capture::{
+    CaptureHandle, DepthConfigUpdate, FrameGuard, PreviewGuard, StabilizationConfigUpdate,
+};
 use crate::monitor::Esp32Monitor;
 
 const INDEX_HTML: &[u8] = include_bytes!("../static/index.html");
@@ -32,7 +34,7 @@ const MULTIPART_BOUNDARY: &str = "frame";
 const PING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Requested `SO_SNDBUF` for accepted connections. Linux doubles it to 64 KiB,
-/// keeping kernel queuing below one 72 KB W3D1 frame so stale frames are dropped
+/// keeping kernel queuing below one 72 KB W3D2 frame so stale frames are dropped
 /// by the capacity-1 broadcast instead of draining seconds later.
 pub const STREAM_SEND_BUFFER_BYTES: i32 = 32 * 1024;
 
@@ -254,6 +256,12 @@ fn handle_text(
             };
             capture.set_depth_config(update);
         }
+        Some("stabilization_config") => {
+            let update = StabilizationConfigUpdate {
+                validity_hold: object.get("validity_hold").cloned(),
+            };
+            capture.set_stabilization_config(update);
+        }
         Some(other) => eprintln!("ws: unknown command {other:?}"),
         None => eprintln!("ws: missing command type"),
     }
@@ -359,7 +367,7 @@ mod tests {
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
     use crate::capture::{DepthConfig, DeviceMeta, Intrinsics, MedianFilter};
-    use crate::packet::{FrameView, PacketMeta, encode_packet};
+    use crate::packet::{FrameView, PacketMeta, WireframeProcessor};
 
     type TestWs = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -656,8 +664,9 @@ mod tests {
         let mut same = connect_ws(addr, Some(&format!("http://{addr}"))).await;
         let hello = read_hello(&mut same).await;
         assert_eq!(hello["type"], "hello");
-        assert_eq!(hello["protocol"], 1);
+        assert_eq!(hello["protocol"], 2);
         assert_eq!(hello["build"]["commit"], env!("OAK3D_COMMIT"));
+        assert_eq!(hello["stabilization"], serde_json::json!({"validity_hold": 2}));
         for (key, expected) in [
             ("confidence", serde_json::json!(200)),
             ("median", serde_json::json!("KERNEL_7x7")),
@@ -690,7 +699,7 @@ mod tests {
         let mut missing = connect_ws(addr, None).await;
         let hello = read_hello(&mut missing).await;
         assert_eq!(hello["type"], "hello");
-        assert_eq!(hello["protocol"], 1);
+        assert_eq!(hello["protocol"], 2);
         missing.close(None).await.unwrap();
 
         server.abort();
@@ -721,27 +730,31 @@ mod tests {
 
         let depth = vec![0_u8; 640 * 360 * 2];
         let rgb = vec![0x55_u8; 160 * 90 * 3];
-        let packet = encode_packet(
-            PacketMeta {
-                seq: 7,
-                t_ms: 123,
-                fps: 15.0,
-                dropped: 0,
-            },
-            FrameView {
-                data: &depth,
-                width: 640,
-                height: 360,
-                stride_bytes: 640 * 2,
-            },
-            FrameView {
-                data: &rgb,
-                width: 160,
-                height: 90,
-                stride_bytes: 160 * 3,
-            },
-        )
-        .unwrap();
+        let packet = WireframeProcessor::new()
+            .process(
+                PacketMeta {
+                    seq: 7,
+                    t_ms: 123,
+                    fps: 15.0,
+                    dropped: 0,
+                    sync_skew_us: 0,
+                },
+                2,
+                FrameView {
+                    data: &depth,
+                    width: 640,
+                    height: 360,
+                    stride_bytes: 640 * 2,
+                },
+                FrameView {
+                    data: &rgb,
+                    width: 160,
+                    height: 90,
+                    stride_bytes: 160 * 3,
+                },
+            )
+            .unwrap();
+        assert_eq!(&packet[0..4], b"W3D2");
 
         capture.publish_frame(packet.clone());
         let received = expect_binary(&mut enabled).await;
@@ -1142,6 +1155,100 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stabilization_config_websocket_updates_status_and_hello() {
+        let capture = CaptureHandle::mock();
+        let monitor = Esp32Monitor::mock();
+        let (addr, server) = spawn_server(capture.clone(), monitor).await;
+
+        let mut socket = connect_ws(addr, None).await;
+        let hello = read_hello(&mut socket).await;
+        assert_eq!(hello["protocol"], 2);
+        assert_eq!(hello["stabilization"], serde_json::json!({"validity_hold": 2}));
+
+        send_text(
+            &mut socket,
+            r#"{"type":"stabilization_config","validity_hold":4}"#,
+        )
+        .await;
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().stabilization.validity_hold == 4
+            })
+            .await
+        );
+        let (status, _, body) = http_get(addr, "/healthz").await;
+        assert_eq!(status, 200);
+        let health: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(health["stabilization"], serde_json::json!({"validity_hold": 4}));
+
+        // Finite numbers round to the nearest integer and clamp to 0..=5.
+        send_text(
+            &mut socket,
+            r#"{"type":"stabilization_config","validity_hold":9}"#,
+        )
+        .await;
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().stabilization.validity_hold == 5
+            })
+            .await
+        );
+        send_text(
+            &mut socket,
+            r#"{"type":"stabilization_config","validity_hold":2.5}"#,
+        )
+        .await;
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().stabilization.validity_hold == 3
+            })
+            .await
+        );
+
+        // Malformed values normalize to the default 2 without closing the socket.
+        send_text(
+            &mut socket,
+            r#"{"type":"stabilization_config","validity_hold":"bogus"}"#,
+        )
+        .await;
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().stabilization.validity_hold == 2
+            })
+            .await
+        );
+        assert_eq!(capture.health().state, "starting");
+
+        // A missing field keeps the current value rather than resetting it.
+        send_text(
+            &mut socket,
+            r#"{"type":"stabilization_config","validity_hold":4}"#,
+        )
+        .await;
+        assert!(
+            wait_until(Duration::from_secs(1), || {
+                capture.health().stabilization.validity_hold == 4
+            })
+            .await
+        );
+        send_text(&mut socket, r#"{"type":"stabilization_config"}"#).await;
+        assert!(
+            !wait_until(Duration::from_millis(100), || {
+                capture.health().stabilization.validity_hold != 4
+            })
+            .await
+        );
+
+        let mut fresh = connect_ws(addr, None).await;
+        let fresh_hello = read_hello(&mut fresh).await;
+        assert_eq!(fresh_hello["protocol"], 2);
+        assert_eq!(fresh_hello["stabilization"], serde_json::json!({"validity_hold": 4}));
+        fresh.close(None).await.unwrap();
+        socket.close(None).await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn reconnect_reaches_capture_without_changing_monitor() {
         let capture = CaptureHandle::mock();
         let monitor = Esp32Monitor::mock();
@@ -1285,6 +1392,7 @@ mod tests {
             "intrinsics",
             "grid",
             "depth_config",
+            "stabilization",
             "frames_sent",
             "fps",
             "subscribers",
@@ -1317,6 +1425,7 @@ mod tests {
                 },
             })
         );
+        assert_eq!(value["stabilization"], serde_json::json!({"validity_hold": 2}));
         assert_eq!(value["frames_sent"], 12);
         assert_eq!(value["fps"], 14.5);
         assert_eq!(value["grid"]["cols"], 160);
@@ -1439,7 +1548,7 @@ mod tests {
         };
         let hello: Value = serde_json::from_str(text.as_str()).expect("hello JSON");
         assert_eq!(hello["type"], "hello");
-        assert_eq!(hello["protocol"], 1);
+        assert_eq!(hello["protocol"], 2);
 
         socket
             .send(ClientMessage::Text(
@@ -1454,7 +1563,7 @@ mod tests {
             .await
         );
 
-        // Publish 30 W3D1-sized packets without reading from the socket.
+        // Publish 30 W3D2-sized packets without reading from the socket.
         for seq in 0..30_u8 {
             capture.publish_frame(vec![seq; 72_000]);
             tokio::time::sleep(Duration::from_millis(10)).await;

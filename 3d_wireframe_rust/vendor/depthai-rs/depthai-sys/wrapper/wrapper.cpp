@@ -4161,6 +4161,54 @@ void dai_buffer_set_data(DaiBuffer buffer, const void* data, size_t len) {
     }
 }
 
+size_t dai_buffer_get_size(DaiBuffer buffer) {
+    if(!buffer) {
+        last_error = "dai_buffer_get_size: null buffer";
+        return 0;
+    }
+    try {
+        auto ptr = static_cast<std::shared_ptr<dai::Buffer>*>(buffer);
+        if(!ptr || !(*ptr)) {
+            last_error = "dai_buffer_get_size: invalid buffer";
+            return 0;
+        }
+        return (*ptr)->getData().size();
+    } catch(const std::exception& e) {
+        last_error = std::string("dai_buffer_get_size failed: ") + e.what();
+        return 0;
+    }
+}
+
+bool dai_buffer_copy_data(DaiBuffer buffer, void* dst, size_t len) {
+    if(!buffer) {
+        last_error = "dai_buffer_copy_data: null buffer";
+        return false;
+    }
+    if(len > 0 && !dst) {
+        last_error = "dai_buffer_copy_data: null dst";
+        return false;
+    }
+    try {
+        auto ptr = static_cast<std::shared_ptr<dai::Buffer>*>(buffer);
+        if(!ptr || !(*ptr)) {
+            last_error = "dai_buffer_copy_data: invalid buffer";
+            return false;
+        }
+        const auto data = (*ptr)->getData();
+        if(data.size() != len) {
+            last_error = "dai_buffer_copy_data: size mismatch";
+            return false;
+        }
+        if(len > 0) {
+            std::memcpy(dst, data.data(), len);
+        }
+        return true;
+    } catch(const std::exception& e) {
+        last_error = std::string("dai_buffer_copy_data failed: ") + e.what();
+        return false;
+    }
+}
+
 bool dai_buffer_get_timestamp_ns(DaiBuffer buffer, int64_t* timestamp_ns) {
     return _dai_get_timestamp_ns<dai::Buffer>(
         buffer,
