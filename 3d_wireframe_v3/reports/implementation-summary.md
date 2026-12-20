@@ -8,6 +8,7 @@ Run from `3d_wireframe_v3/`:
 
 ```sh
 docker run --rm --name oak-3d --privileged -p 0.0.0.0:8081:8081 \
+  -e OAK3D_COMMIT="$(git rev-parse --short=12 HEAD)" \
   -v /dev/bus/usb:/dev/bus/usb -v "$PWD/host":/app -w /app \
   oak3d-v3-py312 python -u main.py --host 0.0.0.0 --port 8081
 ```
@@ -204,6 +205,8 @@ Headless Chromium (`wireframe-proof` tab) against the live HostNode server:
   restored `180` and delete returned the option list to `no presets`; restored `200` in
   `/healthz`; both PNG/PLY export buttons remain present (artifacts above are from the
   earlier proof run).
+- The page banner renders `project 3d_wireframe_v3` and the commit hash supplied in
+  `OAK3D_COMMIT` through `hello`/`/healthz` `build` metadata.
 
 ## Notes and limits
 

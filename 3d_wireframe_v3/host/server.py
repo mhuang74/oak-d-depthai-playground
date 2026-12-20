@@ -3,12 +3,31 @@
 import asyncio
 import contextlib
 import json
+import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import web
 
 STATIC = Path(__file__).parent / "static"
+PROJECT = "3d_wireframe_v3"
+
+
+def build_info(commit=None):
+    """Return the running project name and commit hash."""
+    if commit is None:
+        commit = os.environ.get("OAK3D_COMMIT", "")
+    commit = commit.strip() if isinstance(commit, str) else ""
+    return {"project": PROJECT, "commit": commit or "unknown"}
+
+
+BUILD = build_info()
+
+
+def _with_build(payload):
+    body = dict(payload)
+    body["build"] = BUILD
+    return body
 
 
 def _origin_ok(origin, host):
@@ -36,7 +55,7 @@ def create_app(capture):
             return web.Response(status=403, text="forbidden origin\n")
         ws = web.WebSocketResponse(heartbeat=30)
         await ws.prepare(request)
-        await ws.send_str(json.dumps(capture.hello()))
+        await ws.send_str(json.dumps(_with_build(capture.hello())))
 
         frame_q = None
         sender = None
@@ -136,7 +155,7 @@ def create_app(capture):
 
     async def health_handler(request):
         return web.json_response(
-            capture.health(), headers={"Cache-Control": "no-store"}
+            _with_build(capture.health()), headers={"Cache-Control": "no-store"}
         )
 
     def static_handler(name):

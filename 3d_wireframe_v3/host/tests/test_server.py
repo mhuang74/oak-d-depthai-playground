@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 import unittest
 from dataclasses import asdict
+from unittest.mock import patch
 
 from aiohttp import client_exceptions, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -19,7 +21,7 @@ from capture import (
     normalize_validity_hold,
 )
 from pipeline import PERSISTENCY_MAP
-from server import create_app
+from server import PROJECT, build_info, create_app
 
 
 class LatestHubTest(unittest.IsolatedAsyncioTestCase):
@@ -37,6 +39,22 @@ class LatestHubTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hub.subscriber_count, 0)
         hub.unsubscribe(q)
         self.assertEqual(hub.subscriber_count, 0)
+
+
+class BuildInfoTest(unittest.TestCase):
+    def test_project_and_env_commit(self):
+        with patch.dict(os.environ, {"OAK3D_COMMIT": " abc123 "}, clear=False):
+            self.assertEqual(
+                build_info(),
+                {"project": PROJECT, "commit": "abc123"},
+            )
+
+    def test_missing_env_commit_is_unknown(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                build_info(),
+                {"project": PROJECT, "commit": "unknown"},
+            )
 
 
 class CaptureServiceConfigTest(unittest.TestCase):
@@ -178,6 +196,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hello["grid"], GRID)
         self.assert_default_depth_config(hello["depth_config"])
         self.assertEqual(hello["stabilization"], {"validity_hold": 2})
+        self.assertEqual(hello["build"]["project"], PROJECT)
+        self.assertTrue(hello["build"]["commit"])
         self.assertIsNotNone(hello["device"])
         await ws.close()
 
@@ -538,6 +558,8 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["grid"], GRID)
         self.assert_default_depth_config(body["depth_config"])
         self.assertEqual(body["stabilization"], {"validity_hold": 2})
+        self.assertEqual(body["build"]["project"], PROJECT)
+        self.assertTrue(body["build"]["commit"])
         self.assertIn("preview_subscribers", body)
 
     async def test_static_files(self):
