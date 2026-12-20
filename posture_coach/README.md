@@ -14,8 +14,9 @@ SCLK 14, CS 15, HANDSHAKE 2.
 
 ```mermaid
 flowchart LR
-  cam["ColorCamera<br/>1152x648 ISP 3/5"] --> lm["ImageManip<br/>crop ROI, 256x256<br/>+ DivideBy255"]
-  lm --> lmn["Landmark NN<br/>full"]
+  cam["ColorCamera<br/>1152x648 ISP 3/5"] --> lm["ImageManip<br/>crop ROI, 256x256"]
+  lm --> div["DivideBy255 NN"]
+  div --> lmn["Landmark NN<br/>full"]
   lmn --> mgr["Script: manager<br/>tracks ROI, packs Pose record"]
   mgr --> spi["SPIOut<br/>stream 'pose'<br/>bus 0"]
   spi -- "SPI2 MOSI/MISO/SCLK/CS<br/>handshake GPIO2" --> esp["ESP32<br/>pose_rx task<br/>SquatEngine"]
@@ -28,6 +29,21 @@ vision. All BlazePose inference happens on the RVC2's 4 TOPS; after upload the
 graph has exactly six nodes — ColorCamera, ImageManip, two NeuralNetwork
 (DivideBy255 and the landmark model), Script, SPIOut — and exactly one sink
 (`SPIOut` stream `pose`), so no host queue can stall it.
+
+## Pipeline nodes
+
+Source: `host/pipeline.py` `build_pipeline()`.
+
+| Node | Instance | Config | Links |
+| --- | --- | --- | --- |
+| `dai.node.ColorCamera` | `cam` | `CAM_A`, `THE_1080_P`, ISP `scale_nd` (default 3/5 → 1152x648), default 20 fps, preview `img_w x img_h` | `preview` → `pre_lm_manip.inputImage` |
+| `dai.node.Script` | `manager_script` | rendered from `host/manager_script.py` | outputs `pre_lm_manip_cfg` → `pre_lm_manip.inputConfig`, `host` → `spi_out.input`; input `from_lm_nn` ← `lm_nn.out` |
+| `dai.node.ImageManip` | `pre_lm_manip` | 256x256x3 max output, `setWaitForConfigInput(True)`, input queue 1 non-blocking | `out` → `divide_nn.input` |
+| `dai.node.NeuralNetwork` | `divide_nn` | `host/custom_models/DivideBy255_sh1.blob` | `out` → `lm_nn.input` |
+| `dai.node.NeuralNetwork` | `lm_nn` | `host/models/pose_landmark_{full,lite}_sh4.blob` | `out` → `manager_script` input `from_lm_nn` |
+| `dai.node.SPIOut` | `spi_out` | stream `pose`, bus 0, queue 1 non-blocking | sole sink |
+
+No XLinkIn/XLinkOut, detector NeuralNetwork, or StereoDepth.
 
 No pose detector runs. The landmark model searches a fixed **acquisition ROI**:
 the centered 648x648 square of the 1152x648 preview (`x` 252..900, full image

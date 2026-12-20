@@ -1,0 +1,85 @@
+{
+  "arms": {
+    "v2-control": {
+      "graph": "control",
+      "leak": false,
+      "meta": {
+        "device_mxid": "14442C1021A85BD700",
+        "duration_s": 1801.220249850001,
+        "model": "full",
+        "model_sha256": "4126a0c2de605b9a6f22bd82deb7424dc2ab832c939379e84aaab23c9f18a03e",
+        "sdk_version": "2.30.0.0",
+        "started_at": "2026-12-19T00:43:57.652167+00:00"
+      },
+      "r2_leon_mss": 6.711482477839148e-05,
+      "samples": 1798,
+      "sdk": "v2",
+      "slope_ddr_mib_per_min": 0.0,
+      "slope_leon_mss_mib_per_min": -4.1736943939032766e-08,
+      "steady_cmx_mib": 2.494141,
+      "steady_ddr_mib": 50.174805,
+      "steady_leon_css_mib": 22.494705,
+      "steady_leon_mss_mib": 7.308289
+    },
+    "v2-host_manager": {
+      "graph": "host_manager",
+      "leak": false,
+      "meta": {
+        "device_mxid": "14442C1021A85BD700",
+        "duration_s": 1801.1229644289997,
+        "model": "full",
+        "model_sha256": "4126a0c2de605b9a6f22bd82deb7424dc2ab832c939379e84aaab23c9f18a03e",
+        "sdk_version": "2.30.0.0",
+        "started_at": "2026-12-19T01:14:17.340191+00:00"
+      },
+      "r2_leon_mss": 0.0017410885949540322,
+      "samples": 1798,
+      "sdk": "v2",
+      "slope_ddr_mib_per_min": 0.0,
+      "slope_leon_mss_mib_per_min": -1.774210011567861e-07,
+      "steady_cmx_mib": 2.494141,
+      "steady_ddr_mib": 50.194336,
+      "steady_leon_css_mib": 24.703423,
+      "steady_leon_mss_mib": 7.351402
+    },
+    "v2-script": {
+      "graph": "script",
+      "leak": false,
+      "meta": {
+        "device_mxid": "14442C1021A85BD700",
+        "duration_s": 1800.7833487039989,
+        "model": "full",
+        "model_sha256": "4126a0c2de605b9a6f22bd82deb7424dc2ab832c939379e84aaab23c9f18a03e",
+        "sdk_version": "2.30.0.0",
+        "started_at": "2026-12-19T00:13:35.754176+00:00"
+      },
+      "r2_leon_mss": 1.3311687461325938e-05,
+      "samples": 1798,
+      "sdk": "v2",
+      "slope_ddr_mib_per_min": 2.7763401872213315e-32,
+      "slope_leon_mss_mib_per_min": 1.8165114399573037e-08,
+      "steady_cmx_mib": 2.495117,
+      "steady_ddr_mib": 50.183594,
+      "steady_leon_css_mib": 23.14019,
+      "steady_leon_mss_mib": 10.168396
+    }
+  },
+  "decision": "keep Script; no migration",
+  "dir": "reports/script-memory-eval",
+  "formulas": {
+    "leak": "slope_leon_mss_mib_per_min >= 0.05 and r2_leon_mss >= 0.5",
+    "r2": "1 - SS_res / SS_tot for the same OLS fit",
+    "saving_ddr": "steady_ddr(script) - steady_ddr(host_manager)",
+    "slope": "ordinary least-squares slope of y vs elapsed_s/60 over rows with 60 <= elapsed_s <= 1800",
+    "steady_state": "median of rows with 60 <= elapsed_s <= 300",
+    "trigger_phase2": "saving_ddr_v2 >= 4.0 or leak(v2 script)"
+  },
+  "generated_at": "2026-12-19T01:44:51.098024+00:00",
+  "leak_v2_script": false,
+  "leak_v3_host_manager": false,
+  "leak_v3_script": false,
+  "phase2_pending": false,
+  "saving_ddr_v2": -0.010742000000000473,
+  "saving_ddr_v3": null,
+  "trigger_phase2": false
+}
