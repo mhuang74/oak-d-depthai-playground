@@ -1,0 +1,40 @@
+{
+  "initial": {
+    "state": "running",
+    "subscribers": 1,
+    "frames_sent": 75
+  },
+  "hello_protocol": 2,
+  "hello_stabilization": {
+    "validity_hold": 2
+  },
+  "device_sync_packets": 30,
+  "packet_seq_first": 75,
+  "packet_seq_last": 104,
+  "packet_sync_skew_us_last": 126,
+  "packet_fresh_held_last": [
+    773,
+    150
+  ],
+  "enabled_subscribers": 2,
+  "preview_bytes_before": 4096,
+  "stabilization_hold_second_client": 4,
+  "reconnect_state_observed": "reconnecting",
+  "reconnect_resumed": {
+    "state": "running",
+    "error": null,
+    "frames_sent_before": 106,
+    "frames_sent_after": 106,
+    "seq_before": 104,
+    "seq_after": 105,
+    "packets_after": 30
+  },
+  "preview_bytes_after": 4096,
+  "disabled_subscribers": 1,
+  "packets_drained_after_disable": 0,
+  "no_packets_after_disable": true,
+  "closed_subscribers": 1,
+  "final_state": "running",
+  "final_error": null,
+  "final_frame_error": null
+}

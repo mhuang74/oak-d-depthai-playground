@@ -1,0 +1,20 @@
+HTTP: http://0.0.0.0:8081
+WARNING: listening on all interfaces; the page has no authentication; expose only on a trusted network (Tailscale)
+======== Running on http://0.0.0.0:8081 ========
+(Press CTRL+C to quit)
+/app/capture.py:618: FutureWarning: Use getDeviceId() instead.
+  mxid=str(device.getMxId()),
+Connected: DM1098OAKD_WIFI | USB HIGH | align input_align
+grid 160x90 stride 4
+depth config: confidence=200 median=KERNEL_7x7 speckle=True temporal_enabled=True persistency=VALID_2_IN_LAST_4 temporal_alpha=0.4 temporal_delta=0 spatial_enabled=False hole_filling_radius=2 spatial_alpha=0.5 spatial_delta=0 spatial_iterations=1
+[14442C1021A85BD700] [1.2] [2.534] [StereoDepth(3)] [warning] The input connected to inputAlignTo is distorted. The aligned image will still be undistorted, meaning it won't be perfectly aligned.
+To get perfect alignment, undistort the alignTo frame with camera.requestOutput(..., enableUndistortion=true).
+stabilization config: validity_hold=4
+stabilization config: validity_hold=5
+stabilization config: validity_hold=0
+stabilization config: validity_hold=2
+stabilization config: validity_hold=2
+stabilization config: validity_hold=3
+stabilization config: validity_hold=4
+stabilization config: validity_hold=3
+stabilization config: validity_hold=2
