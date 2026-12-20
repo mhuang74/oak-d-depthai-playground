@@ -49,12 +49,16 @@ From `3d_wireframe_v3/`:
 
 ```sh
 docker run --rm --name oak-3d --privileged -p 0.0.0.0:8081:8081 \
+  -e OAK3D_COMMIT="$(git rev-parse --short=12 HEAD)" \
   -v /dev/bus/usb:/dev/bus/usb -v "$PWD/host":/app -w /app \
   python:3.12-slim \
   bash -lc 'apt-get update && apt-get install -y --no-install-recommends libusb-1.0-0 \
             && pip install --no-cache-dir -r requirements.txt \
             && python -u main.py --host 0.0.0.0 --port 8081'
 ```
+
+The page banner shows the project name (`3d_wireframe_v3`) and the running commit from
+`OAK3D_COMMIT`; without that environment variable it shows `unknown`.
 
 Expected host log:
 
@@ -83,6 +87,8 @@ The container uses Python 3.12, which the `depthai==3.13.0` wheel supports.
 - Drag to orbit, wheel/pinch to zoom. `R` resets the view, `Space` toggles the wireframe,
   `F` toggles fullscreen. Shortcuts do nothing while a text field, select, button, or
   editable element has focus.
+- The banner under the header shows the running project and server commit hash from
+  `build.project` / `build.commit` in the WebSocket `hello` and `/healthz`.
 - The header switch enables/disables wireframe packets for **this** page only. A second
   tab keeps its own enabled state.
 - `Controls` collapses the right panel; `Fullscreen` fills the viewport.
@@ -158,7 +164,7 @@ adopted from `hello` and `/healthz` unless a stabilization control was edited in
 | `/style.css` | page styling |
 | `/preview.mjpg` | `multipart/x-mixed-replace` MJPEG color preview, latest frame wins |
 | `/ws` | WebSocket: JSON `hello`, binary wireframe packets after `enable`, JSON commands |
-| `/healthz` | JSON status: state, error, frame error, device, intrinsics, grid, depth config, stabilization config, frames sent, fps, subscriber counts |
+| `/healthz` | JSON status: state, error, frame error, build (`project`, `commit`), device, intrinsics, grid, depth config, stabilization config, frames sent, fps, subscriber counts |
 
 WebSocket commands:
 
@@ -169,8 +175,8 @@ WebSocket commands:
 | `{"type":"stabilization_config","validity_hold":2}` | update global host-side validity hold (0–5; malformed values reset to 2) |
 | `{"type":"reconnect"}` | rebuild and reopen the DepthAI device |
 
-The `hello` message carries `protocol: 2` and the current `depth_config` and
-`stabilization` objects.
+The `hello` message carries `protocol: 2`, `build` (`project`, `commit`), and the
+current `depth_config` and `stabilization` objects.
 
 Wireframe packets are `b"W3D2"` + `<uint32 LE header length>` + a space-padded JSON
 header (`seq`, `t_ms`, `fps`, `dropped`, `sync_skew_us`, `cols`, `rows`, `depth_len`,

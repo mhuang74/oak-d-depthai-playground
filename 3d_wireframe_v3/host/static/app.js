@@ -212,6 +212,8 @@ const els = {
   stage: document.getElementById("stage"),
   panel: document.getElementById("panel"),
   badge: document.getElementById("state-badge"),
+  buildProject: document.getElementById("build-project"),
+  buildCommit: document.getElementById("build-commit"),
   inputs: Array.from(document.querySelectorAll("[data-param]")),
   hudState: document.getElementById("hud-state"),
   hudRecv: document.getElementById("hud-recv"),
@@ -988,6 +990,7 @@ function handleHello(text) {
   setBadge(hello.state);
   setErrors(hello.error, hello.frame_error);
   renderDevice(hello);
+  renderBuild(hello);
   adoptDepthConfig(hello.depth_config);
   adoptStabilization(hello.stabilization);
   state.geometryDirty = true;
@@ -1044,6 +1047,7 @@ async function pollHealth() {
     if (health.device) state.device = health.device;
     if (health.grid) state.grid = health.grid;
     renderDevice(health);
+    renderBuild(health);
     adoptDepthConfig(health.depth_config);
     adoptStabilization(health.stabilization);
     if (health.state === "running" && !state.helloIntrinsics && !state.resyncedForRun) {
@@ -1101,6 +1105,18 @@ function renderDevice(info) {
   els.devCameras.textContent = device && device.cameras.length ? device.cameras.join(", ") : "-";
   const grid = (info && info.grid) || state.grid;
   els.devGrid.textContent = grid ? grid.cols + "x" + grid.rows + " stride " + grid.stride : "-";
+}
+
+function renderBuild(info) {
+  const build = info && info.build;
+  if (!build || typeof build !== "object") return;
+  const project =
+    typeof build.project === "string" && build.project.trim() ? build.project.trim() : "unknown";
+  const commit =
+    typeof build.commit === "string" && build.commit.trim() ? build.commit.trim() : "unknown";
+  els.buildProject.textContent = project;
+  els.buildCommit.textContent = commit;
+  els.buildCommit.title = "running commit " + commit;
 }
 
 function syncUI() {
