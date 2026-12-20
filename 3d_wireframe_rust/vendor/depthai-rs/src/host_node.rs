@@ -176,6 +176,23 @@ impl Buffer {
         }
     }
 
+    /// Copies the buffer payload into a new `Vec<u8>`.
+    pub fn to_vec(&self) -> Result<Vec<u8>> {
+        clear_error_flag();
+        let size = unsafe { depthai::dai_buffer_get_size(self.handle) };
+        if let Some(err) = take_error_if_any("failed to get buffer size") {
+            return Err(err);
+        }
+        let mut out = vec![0_u8; size];
+        let ok = unsafe {
+            depthai::dai_buffer_copy_data(self.handle, out.as_mut_ptr().cast(), out.len())
+        };
+        if !ok {
+            return Err(last_error("failed to copy buffer data"));
+        }
+        Ok(out)
+    }
+
     /// Returns the buffer sequence number.
     pub fn sequence_num(&self) -> Result<i64> {
         clear_error_flag();

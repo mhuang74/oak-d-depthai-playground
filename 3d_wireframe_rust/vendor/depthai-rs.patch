@@ -1,9 +1,9 @@
 # depthai-rs upstream: https://github.com/groupe-carvi/depthai-rs
 # upstream revision: 80b84d470fb3abd72e6520fc453aef4d1c44f73d
-# local change: SPIOut setStreamName/setBusId bindings, stereo base/runtime depth config, and device USB speed/build version helpers
+# local change: SPIOut setStreamName/setBusId bindings, stereo base/runtime depth config, device USB speed/build version helpers, and Buffer byte reads
 diff -r patch-a/depthai-rs/depthai-sys/src/lib.rs patch-b/depthai-rs/depthai-sys/src/lib.rs
---- patch-a/depthai-rs/depthai-sys/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/src/lib.rs	2026-12-20 05:44:48.678598414 +0800
+--- patch-a/depthai-rs/depthai-sys/src/lib.rs	2026-12-20 21:47:33.319206909 +0800
++++ patch-b/depthai-rs/depthai-sys/src/lib.rs	2026-12-20 21:47:48.790041462 +0800
 @@ -219,6 +219,7 @@
  
      // Device helpers
@@ -32,9 +32,18 @@ diff -r patch-a/depthai-rs/depthai-sys/src/lib.rs patch-b/depthai-rs/depthai-sys
      // NNData helpers
      generate!("dai::dai_nn_data_new")
      generate!("dai::dai_nn_data_clone")
+@@ -511,6 +518,8 @@
+     generate!("dai::dai_buffer_new")
+     generate!("dai::dai_buffer_release")
+     generate!("dai::dai_buffer_set_data")
++    generate!("dai::dai_buffer_get_size")
++    generate!("dai::dai_buffer_copy_data")
+     generate!("dai::dai_buffer_get_timestamp_ns")
+     generate!("dai::dai_buffer_get_timestamp_device_ns")
+     generate!("dai::dai_buffer_get_timestamp_system_ns")
 diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp
---- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-20 06:59:36.326172492 +0800
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-20 21:47:33.322206876 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.cpp	2026-12-20 21:47:48.780041566 +0800
 @@ -2,7 +2,9 @@
  #include "depthai/depthai.hpp"
  #include "depthai/pipeline/node/internal/XLinkIn.hpp"
@@ -261,9 +270,64 @@ diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.cpp patch-b/depthai-rs/de
  void dai_video_encoder_set_default_profile_preset(DaiNode encoder, float fps, int profile) {
      if(!encoder) {
          last_error = "dai_video_encoder_set_default_profile_preset: null encoder";
+@@ -3964,6 +4161,54 @@
+     }
+ }
+ 
++size_t dai_buffer_get_size(DaiBuffer buffer) {
++    if(!buffer) {
++        last_error = "dai_buffer_get_size: null buffer";
++        return 0;
++    }
++    try {
++        auto ptr = static_cast<std::shared_ptr<dai::Buffer>*>(buffer);
++        if(!ptr || !(*ptr)) {
++            last_error = "dai_buffer_get_size: invalid buffer";
++            return 0;
++        }
++        return (*ptr)->getData().size();
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_buffer_get_size failed: ") + e.what();
++        return 0;
++    }
++}
++
++bool dai_buffer_copy_data(DaiBuffer buffer, void* dst, size_t len) {
++    if(!buffer) {
++        last_error = "dai_buffer_copy_data: null buffer";
++        return false;
++    }
++    if(len > 0 && !dst) {
++        last_error = "dai_buffer_copy_data: null dst";
++        return false;
++    }
++    try {
++        auto ptr = static_cast<std::shared_ptr<dai::Buffer>*>(buffer);
++        if(!ptr || !(*ptr)) {
++            last_error = "dai_buffer_copy_data: invalid buffer";
++            return false;
++        }
++        const auto data = (*ptr)->getData();
++        if(data.size() != len) {
++            last_error = "dai_buffer_copy_data: size mismatch";
++            return false;
++        }
++        if(len > 0) {
++            std::memcpy(dst, data.data(), len);
++        }
++        return true;
++    } catch(const std::exception& e) {
++        last_error = std::string("dai_buffer_copy_data failed: ") + e.what();
++        return false;
++    }
++}
++
+ bool dai_buffer_get_timestamp_ns(DaiBuffer buffer, int64_t* timestamp_ns) {
+     return _dai_get_timestamp_ns<dai::Buffer>(
+         buffer,
 diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h
---- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-20 06:59:36.318172999 +0800
+--- patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-20 21:47:33.323206865 +0800
++++ patch-b/depthai-rs/depthai-sys/wrapper/wrapper.h	2026-12-20 21:47:48.773041639 +0800
 @@ -430,6 +430,8 @@
  
  // Device helpers
@@ -305,9 +369,18 @@ diff -r patch-a/depthai-rs/depthai-sys/wrapper/wrapper.h patch-b/depthai-rs/dept
  // NNData helpers
  API DaiNNData dai_nn_data_new();
  API DaiNNData dai_nn_data_clone(DaiNNData nn_data);
+@@ -756,6 +776,8 @@
+ API DaiBuffer dai_buffer_new(size_t size);
+ API void dai_buffer_release(DaiBuffer buffer);
+ API void dai_buffer_set_data(DaiBuffer buffer, const void *data, size_t len);
++API size_t dai_buffer_get_size(DaiBuffer buffer);
++API bool dai_buffer_copy_data(DaiBuffer buffer, void *dst, size_t len);
+ API bool dai_buffer_get_timestamp_ns(DaiBuffer buffer, int64_t *timestamp_ns);
+ API bool dai_buffer_get_timestamp_device_ns(DaiBuffer buffer,
+                                             int64_t *timestamp_ns);
 diff -r patch-a/depthai-rs/src/device.rs patch-b/depthai-rs/src/device.rs
---- patch-a/depthai-rs/src/device.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/src/device.rs	2026-12-20 05:44:48.695598600 +0800
+--- patch-a/depthai-rs/src/device.rs	2026-12-20 21:47:33.324206854 +0800
++++ patch-b/depthai-rs/src/device.rs	2026-12-20 21:04:54.786772401 +0800
 @@ -6,6 +6,7 @@
  use std::os::raw::c_int as RawInt;
  
@@ -357,9 +430,36 @@ diff -r patch-a/depthai-rs/src/device.rs patch-b/depthai-rs/src/device.rs
      /// Return detailed capabilities for every camera detected by this device.
      ///
      /// This mirrors `dai::DeviceBase::getConnectedCameraFeatures()` and includes
+diff -r patch-a/depthai-rs/src/host_node.rs patch-b/depthai-rs/src/host_node.rs
+--- patch-a/depthai-rs/src/host_node.rs	2026-12-20 21:04:54.787772392 +0800
++++ patch-b/depthai-rs/src/host_node.rs	2026-12-20 21:51:50.813551045 +0800
+@@ -176,6 +176,23 @@
+         }
+     }
+ 
++    /// Copies the buffer payload into a new `Vec<u8>`.
++    pub fn to_vec(&self) -> Result<Vec<u8>> {
++        clear_error_flag();
++        let size = unsafe { depthai::dai_buffer_get_size(self.handle) };
++        if let Some(err) = take_error_if_any("failed to get buffer size") {
++            return Err(err);
++        }
++        let mut out = vec![0_u8; size];
++        let ok = unsafe {
++            depthai::dai_buffer_copy_data(self.handle, out.as_mut_ptr().cast(), out.len())
++        };
++        if !ok {
++            return Err(last_error("failed to copy buffer data"));
++        }
++        Ok(out)
++    }
++
+     /// Returns the buffer sequence number.
+     pub fn sequence_num(&self) -> Result<i64> {
+         clear_error_flag();
 diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
---- patch-a/depthai-rs/src/lib.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/src/lib.rs	2026-12-20 06:59:36.348171097 +0800
+--- patch-a/depthai-rs/src/lib.rs	2026-12-20 21:47:33.324206854 +0800
++++ patch-b/depthai-rs/src/lib.rs	2026-12-20 21:04:54.788772383 +0800
 @@ -523,6 +523,7 @@
  #[cfg(feature = "rerun")]
  pub mod rerun_host_node;
@@ -387,8 +487,8 @@ diff -r patch-a/depthai-rs/src/lib.rs patch-b/depthai-rs/src/lib.rs
  pub use timestamp::{DeviceClock, DeviceTimestamp, HostClock, HostTimestamp, MonotonicTimestamp};
  pub use video_encoder::{VideoEncoderNode, VideoEncoderProfile, VideoEncoderRateControlMode};
 diff -r patch-a/depthai-rs/src/queue.rs patch-b/depthai-rs/src/queue.rs
---- patch-a/depthai-rs/src/queue.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/src/queue.rs	2026-12-20 05:44:48.712598786 +0800
+--- patch-a/depthai-rs/src/queue.rs	2026-12-20 21:47:33.325206843 +0800
++++ patch-b/depthai-rs/src/queue.rs	2026-12-20 21:04:54.790772364 +0800
 @@ -709,6 +709,10 @@
          Self { handle }
      }
@@ -460,8 +560,8 @@ diff -r patch-a/depthai-rs/src/spi_out.rs patch-b/depthai-rs/src/spi_out.rs
 +    }
 +}
 diff -r patch-a/depthai-rs/src/stereo_depth.rs patch-b/depthai-rs/src/stereo_depth.rs
---- patch-a/depthai-rs/src/stereo_depth.rs	2026-11-15 09:00:34.000000000 +0800
-+++ patch-b/depthai-rs/src/stereo_depth.rs	2026-12-20 06:59:36.344171351 +0800
+--- patch-a/depthai-rs/src/stereo_depth.rs	2026-12-20 21:47:33.326206832 +0800
++++ patch-b/depthai-rs/src/stereo_depth.rs	2026-12-20 21:04:54.790772364 +0800
 @@ -2,8 +2,26 @@
  use depthai_sys::depthai;
  

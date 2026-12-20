@@ -15,8 +15,10 @@ The machine-side process that uploads a pipeline to the RVC2 over USB.
 _Avoid_: client, server, PC
 
 **Pipeline**:
-A graph uploaded to the RVC2 at runtime: in `jpeg_webserver`, ColorCamera → VideoEncoder
-→ SPIOut; in `posture_coach`, ColorCamera → landmark NN → Script → SPIOut.
+A graph uploaded to the RVC2 at runtime, together with any host nodes running in the host
+process: in `jpeg_webserver`, ColorCamera → VideoEncoder → SPIOut; in `posture_coach`,
+ColorCamera → landmark NN → Script → SPIOut; in `3d_wireframe_rust`, device nodes feed a
+host node that emits wireframe packets.
 _Avoid_: program, app, firmware
 
 **Firmware**:
@@ -105,14 +107,32 @@ The 640x360 stereo depth frame aligned to `CAM_A`, in millimetres, where 0 marks
 invalid pixel. The wireframe samples it on a 4-pixel stride.
 _Avoid_: disparity, range image, depth stream
 
+**Host node**:
+A pipeline node whose processing runs in the host process instead of on the RVC2,
+receiving synchronized device inputs and producing a host-side output.
+_Avoid_: host script, worker, offload
+
 **Capture**:
-One latest-depth and latest-RGB pairing taken from the device queues; it is not
-synchronized per frame, so color can lag depth by one frame.
+A synchronized depth/RGB pairing produced by the host node from matching input frames.
 _Avoid_: snapshot, grab, sample
 
+**Depth cell**:
+One 4x4 block of the 640x360 depth map reduced to a single depth sample in the 160x90
+vertex grid.
+_Avoid_: block, pixel, bin
+
+**Validity hold**:
+The number of consecutive frames a missing or sparse depth cell may keep its last value
+before becoming invalid; 0 disables the hold.
+_Avoid_: persistence, timeout, linger
+
+**Stabilization config**:
+The global host setting controlling validity hold, shared by every page.
+_Avoid_: smoothing, filter settings, params
+
 **Vertex grid**:
-The 160x90 lattice of sampled depth cells that the host publishes; the page subsamples it
-to its own grid columns and rows.
+The 160x90 lattice of depth cells emitted by the host node; the page subsamples it to its
+own grid columns and rows.
 _Avoid_: mesh grid, point lattice, heightmap
 
 **Wireframe**:
@@ -123,8 +143,8 @@ depth only orders the paint.
 _Avoid_: mesh, point cloud, surface
 
 **Wireframe packet**:
-One binary WebSocket message: magic `W3D1`, a padded JSON header, the 160x90 uint16 depth
-grid, and the 160x90 RGB grid.
+One binary WebSocket message: magic `W3D2`, a padded JSON header carrying frame and cell
+aggregates, the 160x90 uint16 depth grid, and the 160x90 RGB grid.
 _Avoid_: frame, payload, message
 
 **Color preview**:
@@ -140,7 +160,7 @@ _Avoid_: depth map view, heatmap, depth canvas
 
 **Enabled**:
 A page's subscription to wireframe packets. Each page toggles it independently; the host
-stops sampling depth while no page is enabled.
+node emits packets only while at least one page is subscribed.
 _Avoid_: active, streaming, subscribed
 
 **Depth config**:

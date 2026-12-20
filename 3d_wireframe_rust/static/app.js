@@ -11,7 +11,6 @@ const INVALID_SEARCH_RADIUS = 6;
 const INVALID_MARK_HALF = 3;
 const INVALID_COLOR = "#d946ef";
 const INVALID_ALPHA = 0.55;
-const SOURCE_CELLS = 160 * 90;
 
 const DEFAULTS = {
   enabled: true,
@@ -28,7 +27,6 @@ const DEFAULTS = {
   discontinuity: 100,
   maxLink: 600,
   smoothing: 0,
-  validityHold: 2,
   fov: 55,
   autoRotate: false,
   autoRotateSpeed: 0.35,
@@ -73,7 +71,6 @@ const NUMERIC = {
   discontinuity: [0, 2000, 5],
   maxLink: [0, 5000, 10],
   smoothing: [0, 0.9, 0.05],
-  validityHold: [0, 5, 1],
   fov: [20, 90, 1],
   autoRotateSpeed: [0.05, 1.5, 0.05],
   renderFpsCap: [1, 30, 1],
@@ -103,7 +100,6 @@ const GEOMETRY_KEYS = new Set([
   "discontinuity",
   "maxLink",
   "smoothing",
-  "validityHold",
 ]);
 const DEPTH_KEYS = new Set([
   "confidence",
@@ -139,7 +135,11 @@ function enforceDepthOrder(target, keep) {
 }
 
 function clampParams(input) {
-  const out = Object.assign({}, DEFAULTS, input && typeof input === "object" ? input : {});
+  const source = input && typeof input === "object" ? input : {};
+  const out = {};
+  for (const key of Object.keys(DEFAULTS)) {
+    out[key] = key in source ? source[key] : DEFAULTS[key];
+  }
   for (const [key, spec] of Object.entries(NUMERIC)) {
     const [lo, hi, step] = spec;
     let value = Number(out[key]);
@@ -219,6 +219,7 @@ const els = {
   runtimeGeometry: document.getElementById("runtime-geometry"),
   runtimeBuild: document.getElementById("runtime-build"),
   inputs: Array.from(document.querySelectorAll("[data-param]")),
+  stabilizationInputs: Array.from(document.querySelectorAll("[data-stabilization]")),
   hudState: document.getElementById("hud-state"),
   hudRecv: document.getElementById("hud-recv"),
   hudSeq: document.getElementById("hud-seq"),
@@ -228,6 +229,8 @@ const els = {
   hudCoverage: document.getElementById("hud-coverage"),
   hudInvalid: document.getElementById("hud-invalid"),
   hudDropped: document.getElementById("hud-dropped"),
+  hudSync: document.getElementById("hud-sync"),
+  hudHeld: document.getElementById("hud-held"),
   esp32Summary: document.getElementById("esp32-summary"),
   previews: document.getElementById("previews"),
   colorPreview: document.getElementById("color-preview"),
@@ -266,10 +269,8 @@ const state = {
   smoothValid: null,
   smoothCols: 0,
   smoothPacket: null,
-  stableDepth: new Uint16Array(SOURCE_CELLS),
-  stablePresent: new Uint8Array(SOURCE_CELLS),
-  invalidStreak: new Uint8Array(SOURCE_CELLS),
-  stablePacket: null,
+  stabilization: { validity_hold: 2 },
+  stabilizationEditedAt: -1e9,
   depthEditedAt: -1e9,
   depthTimer: null,
   lastBuild: -1e9,
@@ -375,13 +376,20 @@ function colormapCss(name, t) {
 // Packet parsing
 // ---------------------------------------------------------------------------
 
-const MAGIC = "W3D1";
+const MAGIC = "W3D2";
 const GRID_COLS = 160;
 const GRID_ROWS = 90;
 const MAX_COUNT = GRID_COLS * GRID_ROWS;
 const MAX_LINKS = (GRID_COLS - 1) * GRID_ROWS + (GRID_ROWS - 1) * GRID_COLS;
 const DEPTH_LEN = MAX_COUNT * 2;
 const RGB_LEN = MAX_COUNT * 3;
+const PACKET_META_FIELDS = [
+  "sync_skew_us",
+  "fresh_cells",
+  "held_cells",
+  "edge_rejected_cells",
+  "sparse_cells",
+];
 const textDecoder = new TextDecoder();
 
 function parsePacket(buffer) {
@@ -389,16 +397,20 @@ function parsePacket(buffer) {
   const headerStart = new DataView(buffer, 0, 8);
   if (textDecoder.decode(new Uint8Array(buffer, 0, 4)) !== MAGIC) return null;
   const headerLen = headerStart.getUint32(4, true);
-  if (headerLen < 2 || 8 + headerLen > buffer.byteLength) return null;
+  if (headerLen < 2 || headerLen % 4 !== 0 || 8 + headerLen > buffer.byteLength) return null;
   let header;
   try {
     header = JSON.parse(textDecoder.decode(new Uint8Array(buffer, 8, headerLen)));
   } catch (err) {
     return null;
   }
-  if (!header || typeof header !== "object") return null;
+  if (!header || typeof header !== "object" || Array.isArray(header)) return null;
   if (header.cols !== GRID_COLS || header.rows !== GRID_ROWS) return null;
   if (header.depth_len !== DEPTH_LEN || header.rgb_len !== RGB_LEN) return null;
+  for (const field of PACKET_META_FIELDS) {
+    const value = header[field];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  }
   const depthOffset = 8 + headerLen;
   if (depthOffset % 2 !== 0) return null;
   if (buffer.byteLength !== depthOffset + DEPTH_LEN + RGB_LEN) return null;
@@ -409,56 +421,10 @@ function parsePacket(buffer) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Source-grid validity hysteresis
-// ---------------------------------------------------------------------------
-
-function resetStabilityState() {
-  state.stableDepth.fill(0);
-  state.stablePresent.fill(0);
-  state.invalidStreak.fill(0);
-  state.stablePacket = null;
-  state.smooth = null;
-  state.smoothValid = null;
-  state.smoothCols = 0;
-  state.smoothPacket = null;
-}
-
-function updateStableGrid(packet) {
-  if (!packet || state.stablePacket === packet) return false;
-  const hold = Math.max(0, Math.round(params.validityHold));
-  const depth = packet.depth;
-  for (let idx = 0; idx < SOURCE_CELLS; idx += 1) {
-    const z = depth.getUint16(idx * 2, true);
-    if (z !== 0) {
-      state.stableDepth[idx] = z;
-      state.stablePresent[idx] = 1;
-      state.invalidStreak[idx] = 0;
-    } else if (state.stablePresent[idx] && state.invalidStreak[idx] < hold) {
-      state.invalidStreak[idx] += 1;
-    } else {
-      state.stableDepth[idx] = 0;
-      state.stablePresent[idx] = 0;
-      state.invalidStreak[idx] = 0;
-    }
-  }
-  state.stablePacket = packet;
-  return true;
-}
-
-function rebuildStabilityFromCurrentPacket() {
-  resetStabilityState();
-  if (state.packet) updateStableGrid(state.packet);
+function clearPacketView() {
+  state.packet = null;
   state.geometryDirty = true;
   state.drawDirty = true;
-  drawDepthThumb();
-}
-
-function resetStability() {
-  resetStabilityState();
-  state.geometryDirty = true;
-  state.drawDirty = true;
-  drawDepthThumb();
 }
 
 // ---------------------------------------------------------------------------
@@ -550,12 +516,8 @@ function rebuildGeometry() {
       const sx = colIdx[i];
       const idx = j * cols + i;
       const srcCell = sy * GRID_COLS + sx;
-      let z = state.stableDepth[srcCell];
-      const ok =
-        state.stablePresent[srcCell] === 1 &&
-        z !== 0 &&
-        z >= params.minDepth &&
-        z <= params.maxDepth;
+      let z = packet.depth.getUint16(srcCell * 2, true);
+      const ok = z !== 0 && z >= params.minDepth && z <= params.maxDepth;
       if (ok && smooth && prevValid[idx]) {
         z = newFrame ? alpha * smooth[idx] + (1 - alpha) * z : smooth[idx];
       }
@@ -709,7 +671,7 @@ function rebuildGeometryWasm(packet, cols, rows) {
   const w = wasmGeometry;
   let views = refreshWasmViews(w);
   views.depth.set(
-    new Uint8Array(state.stableDepth.buffer, state.stableDepth.byteOffset, DEPTH_LEN)
+    new Uint8Array(packet.depth.buffer, packet.depth.byteOffset, DEPTH_LEN)
   );
   if (w.packet !== packet) {
     views.rgb.set(packet.rgb);
@@ -1032,27 +994,37 @@ function drawPoints(geo, sx, sy2, zc, visible, count, zmin, zspan) {
 }
 
 function drawDepthThumb() {
-  if (!params.previews || !params.enabled || !state.packet) return;
+  if (!params.previews) return;
   const zmin = Math.min(params.minDepth, params.maxDepth);
   const zmax = Math.max(params.minDepth, params.maxDepth);
   const span = Math.max(1, zmax - zmin);
   const data = thumbImage.data;
-  for (let idx = 0; idx < GRID_COLS * GRID_ROWS; idx += 1) {
-    const z = state.stablePresent[idx] ? state.stableDepth[idx] : 0;
-    const o = idx * 4;
-    if (z === 0) {
+  if (!params.enabled || !state.packet) {
+    for (let o = 0; o < data.length; o += 4) {
       data[o] = 0;
       data[o + 1] = 0;
       data[o + 2] = 0;
       data[o + 3] = 255;
-      continue;
     }
-    const t = 1 - clamp01((z - zmin) / span);
-    const rgb = LUTS.turbo[Math.round(t * 255)];
-    data[o] = rgb[0];
-    data[o + 1] = rgb[1];
-    data[o + 2] = rgb[2];
-    data[o + 3] = 255;
+  } else {
+    const depth = state.packet.depth;
+    for (let idx = 0; idx < GRID_COLS * GRID_ROWS; idx += 1) {
+      const z = depth.getUint16(idx * 2, true);
+      const o = idx * 4;
+      if (z === 0) {
+        data[o] = 0;
+        data[o + 1] = 0;
+        data[o + 2] = 0;
+        data[o + 3] = 255;
+        continue;
+      }
+      const t = 1 - clamp01((z - zmin) / span);
+      const rgb = LUTS.turbo[Math.round(t * 255)];
+      data[o] = rgb[0];
+      data[o + 1] = rgb[1];
+      data[o + 2] = rgb[2];
+      data[o + 3] = 255;
+    }
   }
   thumbCtx.putImageData(thumbImage, 0, 0);
   depthPrevCtx.imageSmoothingEnabled = false;
@@ -1587,6 +1559,13 @@ function scheduleDepthSend() {
   }, 150);
 }
 
+function sendStabilizationConfig() {
+  sendJSON({
+    type: "stabilization_config",
+    validity_hold: state.stabilization.validity_hold,
+  });
+}
+
 function connectWS() {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   let ws;
@@ -1601,7 +1580,7 @@ function connectWS() {
 
   ws.onopen = () => {
     state.wsBackoff = 500;
-    resetStability();
+    clearPacketView();
     sendEnable();
     refreshPreview();
   };
@@ -1618,15 +1597,12 @@ function connectWS() {
     }
     state.packet = packet;
     state.recvTimes.push(performance.now());
-    if (updateStableGrid(packet)) {
-      state.geometryDirty = true;
-      drawDepthThumb();
-    }
+    state.geometryDirty = true;
   };
 
   ws.onclose = () => {
     if (state.ws === ws) state.ws = null;
-    resetStability();
+    clearPacketView();
     const delay = state.wsBackoff;
     state.wsBackoff = Math.min(5000, state.wsBackoff * 2);
     setTimeout(connectWS, delay);
@@ -1649,7 +1625,7 @@ function handleHello(text) {
     setMessage("invalid hello message");
     return;
   }
-  if (!hello || hello.protocol !== 1) {
+  if (!hello || hello.protocol !== 2) {
     setMessage("protocol mismatch: server says " + (hello && hello.protocol));
     return;
   }
@@ -1662,6 +1638,7 @@ function handleHello(text) {
   renderBuild(hello);
   renderDevice(hello);
   adoptDepthConfig(hello.depth_config);
+  adoptStabilization(hello.stabilization);
   state.geometryDirty = true;
 }
 
@@ -1693,6 +1670,18 @@ function adoptDepthConfig(cfg) {
   saveParams();
 }
 
+function adoptStabilization(cfg) {
+  if (!cfg || typeof cfg !== "object") return;
+  if (performance.now() - state.stabilizationEditedAt < 500) return;
+  if ("validity_hold" in cfg) {
+    const value = Number(cfg.validity_hold);
+    if (Number.isFinite(value)) {
+      state.stabilization.validity_hold = clamp(Math.round(value), 0, 5);
+    }
+  }
+  syncUI();
+}
+
 async function pollHealth() {
   try {
     const resp = await fetch("/healthz", { cache: "no-store" });
@@ -1706,6 +1695,7 @@ async function pollHealth() {
     renderDevice(health);
     renderEsp32(health.esp32);
     adoptDepthConfig(health.depth_config);
+    adoptStabilization(health.stabilization);
     if (health.state === "running" && !state.helloIntrinsics && !state.resyncedForRun) {
       state.resyncedForRun = true;
       if (state.ws) {
@@ -1804,6 +1794,14 @@ function syncUI() {
     const label = document.getElementById("value-" + key);
     if (label) label.textContent = String(value);
   }
+  for (const input of els.stabilizationInputs) {
+    const key = input.dataset.stabilization;
+    if (!(key in state.stabilization)) continue;
+    const value = state.stabilization[key];
+    input.value = String(value);
+    const label = document.getElementById("value-" + key);
+    if (label) label.textContent = String(value);
+  }
 }
 
 function applyPreviews() {
@@ -1823,20 +1821,10 @@ function applyPreviews() {
 }
 
 function applyEnabled(userInitiated) {
-  if (params.enabled) {
-    if (userInitiated) {
-      resetStabilityState();
-      if (state.packet) updateStableGrid(state.packet);
-      state.geometryDirty = true;
-      state.drawDirty = true;
-      sendEnable();
-    }
-  } else {
-    if (userInitiated) {
-      resetStability();
-      sendEnable();
-    }
-  }
+  if (!userInitiated) return;
+  state.geometryDirty = true;
+  state.drawDirty = true;
+  sendEnable();
 }
 
 function handleControl(input) {
@@ -1856,7 +1844,6 @@ function handleControl(input) {
 
   if (DEPTH_KEYS.has(key)) scheduleDepthSend();
   if (GEOMETRY_KEYS.has(key)) state.geometryDirty = true;
-  if (key === "validityHold") rebuildStabilityFromCurrentPacket();
   if (key === "previews") applyPreviews();
   if (key === "enabled") {
     applyEnabled(true);
@@ -1866,6 +1853,20 @@ function handleControl(input) {
 
   syncUI();
   saveParams();
+}
+
+function handleStabilizationControl(input) {
+  const key = input.dataset.stabilization;
+  if (key !== "validity_hold") return;
+  const raw = Number(input.value);
+  if (!Number.isFinite(raw)) return;
+  const value = clamp(Math.round(raw), 0, 5);
+  state.stabilization.validity_hold = value;
+  state.stabilizationEditedAt = performance.now();
+  input.value = String(value);
+  const label = document.getElementById("value-" + key);
+  if (label) label.textContent = String(value);
+  sendStabilizationConfig();
 }
 
 function refreshPresetSelect(selected) {
@@ -1905,16 +1906,10 @@ function presetLoad() {
     setMessage("select a preset to load");
     return;
   }
-  const previousValidityHold = params.validityHold;
-  const previousEnabled = params.enabled;
   normalizeInto(params, state.presets[name]);
   state.depthEditedAt = performance.now();
   clearTimeout(state.depthTimer);
   state.depthTimer = null;
-  if (params.validityHold !== previousValidityHold || params.enabled !== previousEnabled) {
-    resetStabilityState();
-    if (state.packet) updateStableGrid(state.packet);
-  }
   saveParams();
   syncUI();
   applyPreviews();
@@ -1941,8 +1936,6 @@ function presetReset() {
   normalizeInto(params, DEFAULTS);
   params.enabled = true;
   state.depthEditedAt = performance.now();
-  resetStabilityState();
-  if (state.packet) updateStableGrid(state.packet);
   saveParams();
   syncUI();
   applyPreviews();
@@ -2062,6 +2055,8 @@ function updateHud(now) {
   const packet = state.packet;
   els.hudSeq.textContent = packet ? String(packet.header.seq) : "-";
   els.hudDropped.textContent = packet ? String(packet.header.dropped) : "0";
+  els.hudSync.textContent = packet ? String(packet.header.sync_skew_us) + " µs" : "-";
+  els.hudHeld.textContent = packet ? String(packet.header.held_cells) : "0";
 }
 
 let lastFrameTime = performance.now();
@@ -2196,6 +2191,9 @@ window.addEventListener("keydown", (event) => {
 for (const input of els.inputs) {
   input.addEventListener("input", () => handleControl(input));
 }
+for (const input of els.stabilizationInputs) {
+  input.addEventListener("input", () => handleStabilizationControl(input));
+}
 
 document.getElementById("btn-controls").addEventListener("click", () => {
   els.panel.classList.toggle("collapsed");
@@ -2203,7 +2201,7 @@ document.getElementById("btn-controls").addEventListener("click", () => {
 
 document.getElementById("btn-fullscreen").addEventListener("click", toggleFullscreen);
 document.getElementById("btn-reconnect").addEventListener("click", () => {
-  resetStability();
+  clearPacketView();
   sendJSON({ type: "reconnect" });
   setMessage("reconnect requested");
 });

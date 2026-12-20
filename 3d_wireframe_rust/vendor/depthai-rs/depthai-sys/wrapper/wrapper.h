@@ -776,6 +776,8 @@ API DaiImgFrame dai_message_group_get_img_frame(DaiMessageGroup group,
 API DaiBuffer dai_buffer_new(size_t size);
 API void dai_buffer_release(DaiBuffer buffer);
 API void dai_buffer_set_data(DaiBuffer buffer, const void *data, size_t len);
+API size_t dai_buffer_get_size(DaiBuffer buffer);
+API bool dai_buffer_copy_data(DaiBuffer buffer, void *dst, size_t len);
 API bool dai_buffer_get_timestamp_ns(DaiBuffer buffer, int64_t *timestamp_ns);
 API bool dai_buffer_get_timestamp_device_ns(DaiBuffer buffer,
                                             int64_t *timestamp_ns);

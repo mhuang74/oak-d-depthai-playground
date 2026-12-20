@@ -518,6 +518,8 @@ include_cpp! {
     generate!("dai::dai_buffer_new")
     generate!("dai::dai_buffer_release")
     generate!("dai::dai_buffer_set_data")
+    generate!("dai::dai_buffer_get_size")
+    generate!("dai::dai_buffer_copy_data")
     generate!("dai::dai_buffer_get_timestamp_ns")
     generate!("dai::dai_buffer_get_timestamp_device_ns")
     generate!("dai::dai_buffer_get_timestamp_system_ns")

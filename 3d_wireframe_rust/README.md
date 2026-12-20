@@ -1,9 +1,10 @@
 # 3d_wireframe_rust — compatible-core Rust POC
 
 POC-only rebuild of the core path in `3d_wireframe/`: one Rust host owns the
-RVC2 over USB, publishes aligned depth + RGB as `W3D1` packets, serves MJPEG,
-and serves the reference wireframe page with runtime depth configuration and
-presets. A passive `no_std` Rust ESP32-WROOM monitor observes the RVC2's SPI
+RVC2 over USB, runs a DepthAI host node that pairs synchronized depth + RGB
+into `W3D2` packets, serves MJPEG, and serves the reference wireframe page with
+runtime depth configuration and presets. A passive `no_std` Rust ESP32-WROOM
+monitor observes the RVC2's SPI
 `spipreview` stream and reports independent transport summaries over UART0.
 
 The ESP32 monitors only SPI preview activity. Its counters are not proof of
@@ -28,18 +29,18 @@ host-local.
   `StereoDepthConfig` to the live stereo `inputConfig` queue; missing or null
   fields keep their current value, malformed values normalize to reference
   defaults.
-- Packet: `W3D1 | u32_le header_len | JSON header | depth 160x90 u16_le mm |
-  RGB 160x90x3`; depth is 4x4-subsampled from 640x360 RAW16, RGB comes from
-  ImageManip at 160x90, and JSON is space-padded to a 4-byte multiple.
+- Packet: `W3D2 | u32_le header_len | JSON header | depth 160x90 u16_le mm |
+  RGB 160x90x3`; a host node consumes synchronized depth + RGB, reduces 4x4
+  depth blocks to grid cells with a global validity hold, emits header
+  aggregates, and the JSON is space-padded to a 4-byte multiple.
 - Browser defaults: enabled, Turbo colormap, line width 1.0, alpha 0.85,
-  background `#0b0d10`, depth 300/5000 mm, grid 96x54, validity hold 2 frames,
-  discontinuity 100 mm, max link 600 mm, smoothing 0, FOV 55°, render cap
-  15 FPS, depth speckle on, temporal filter on, spatial filter off. Valid/invalid
-  presence is held on the 160x90 source grid for `validityHold` absent frames
-  (and the depth thumbnail uses the same stabilized presence), while smoothing
-  only smooths valid depth. Render and depth controls, presets, snapshots
-  (PNG/PLY), fullscreen, auto-rotate, and localStorage match
-  `3d_wireframe/host/static/`.
+  background `#0b0d10`, depth 300/5000 mm, grid 96x54, discontinuity 100 mm,
+  max link 600 mm, smoothing 0, FOV 55°, render cap 15 FPS, depth speckle on,
+  temporal filter on, spatial filter off. Validity hold is a global host
+  stabilization setting (default 2 frames) edited by the page and shared
+  through `hello`/`/healthz`; smoothing only smooths valid depth. Render and
+  depth controls, presets, snapshots (PNG/PLY), fullscreen, auto-rotate, and
+  localStorage match `3d_wireframe/host/static/`.
 - Browser renderer: WebGL2 instanced lines by default, with an automatic
   Canvas2D fallback when WebGL2 initialization fails (`?renderer=canvas2d`
   forces the fallback). Geometry rebuilds use the embedded raw WASM kernel
@@ -245,9 +246,11 @@ Open `http://127.0.0.1:8081/`. Routes:
 - `/` — reference wireframe page (Enable, Reconnect, render/depth controls,
   presets, PNG/PLY export, HUD with sequence, ESP32 summary, 640x360 MJPEG
   preview, 192x108 depth thumbnail).
-- `/ws` — WebSocket hello protocol 1 (including `depth_config`) + binary `W3D1`
-  packets and `enable`/`reconnect`/`depth_config` commands; Origin, when
-  present, must be HTTP/HTTPS with authority matching `Host` (otherwise 403).
+- `/ws` — WebSocket hello protocol 2 (including `depth_config` and
+  `stabilization`) + binary `W3D2` packets and
+  `enable`/`reconnect`/`depth_config`/`stabilization_config` commands; Origin,
+  when present, must be HTTP/HTTPS with authority matching `Host` (otherwise
+  403).
 - `/preview.mjpg` — multipart MJPEG snapshot stream (`boundary=frame`).
 - `/healthz` — host status (device includes `usb` and `depthai`) plus additive
   `esp32` summary (`Cache-Control: no-store`).
