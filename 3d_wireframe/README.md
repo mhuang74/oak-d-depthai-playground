@@ -34,7 +34,7 @@ Source: `host/pipeline.py` `build_pipeline()`.
 | `dai.node.ColorCamera` | `cam` | `CAM_A`, `THE_1080_P`, video 640x360, ISP 1/3, default 15 fps | `video` → `enc.input` and `manip.inputImage` |
 | `dai.node.MonoCamera` | `left` | `CAM_B`, `THE_400_P`, default 15 fps | `out` → `stereo.left` |
 | `dai.node.MonoCamera` | `right` | `CAM_C`, `THE_400_P`, default 15 fps | `out` → `stereo.right` |
-| `dai.node.StereoDepth` | `stereo` | LR check + subpixel, median 7x7, confidence 200, depth aligned `CAM_A`, 640x360 keep-aspect, decimation 1, filters off, range 200–10000 mm | `depth` → `xout_depth.input`; `inputConfig` ← `cfg_in.out` |
+| `dai.node.StereoDepth` | `stereo` | LR check + subpixel, median 7x7, confidence 200, depth aligned `CAM_A`, 640x360 keep-aspect, decimation 1, speckle on, temporal filter on (VALID_2_IN_LAST_4, alpha 0.4, delta 0), spatial filter off, range 200–10000 mm (filter defaults from DepthConfig, runtime overridable via stereo_cfg) | `depth` → `xout_depth.input`; `inputConfig` ← `cfg_in.out` |
 | `dai.node.VideoEncoder` | `enc` | MJPEG q70, preset at pipeline fps, queue 1 non-blocking | `bitstream` → `xout_preview.input` |
 | `dai.node.ImageManip` | `manip` | resize 160x90 `RGB888i`, 160x90x3 max output, queue 1 non-blocking | `out` → `xout_rgb.input` |
 | `dai.node.XLinkIn` | `cfg_in` | stream `stereo_cfg` | `out` → `stereo.inputConfig` |
