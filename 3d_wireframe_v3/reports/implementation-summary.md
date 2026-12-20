@@ -68,16 +68,17 @@ Key modules:
   config application, latest-wins preview and packet hubs.
 - `host/server.py` — protocol 2 WebSocket command handling including
   `stabilization_config`.
-- `host/static/app.js`, `index.html` — `W3D2` parser, host-side validity hold control,
-  `stabilization` adoption from `hello`/`/healthz`, HUD seq/sync/held.
-- `host/tests/` — 39 no-device tests covering processing, `HostNode`/clock, filters,
-  protocol 2, stabilization config, safe teardown, and HTTP/WS routes.
+- `host/static/app.js`, `index.html`, `style.css` — `W3D2` parser, host-side validity
+  hold control, `stabilization` adoption from `hello`/`/healthz`, HUD seq/sync/held,
+  and the running project/commit banner.
+- `host/tests/` — 41 no-device tests covering processing, `HostNode`/clock, filters,
+  protocol 2, stabilization config, build metadata, safe teardown, and HTTP/WS routes.
 
 ## Verification evidence
 
 ### No-device tests and static checks
 
-- `python -m unittest discover -s tests -v` in `oak3d-v3-py312`: **39 tests passed**.
+- `python -m unittest discover -s tests -v` in `oak3d-v3-py312`: **41 tests passed**.
 - `node --check host/static/app.js`: clean.
 - Synthetic processor benchmark: **5.91 ms/frame** for 640x360 depth (20% zero) + 160x90
   RGB, 72,200-byte packet (well below the 66 ms frame budget at 15 fps).
@@ -205,9 +206,10 @@ Headless Chromium (`wireframe-proof` tab) against the live HostNode server:
   restored `180` and delete returned the option list to `no presets`; restored `200` in
   `/healthz`; both PNG/PLY export buttons remain present (artifacts above are from the
   earlier proof run).
-- The page banner renders `project 3d_wireframe_v3` and the commit hash supplied in
-  `OAK3D_COMMIT` through `hello`/`/healthz` `build` metadata. Fullscreen targets the
-  stage only, so the banner is hidden in fullscreen.
+- The page banner was verified live in Chromium against the restarted server: it showed
+  `project 3d_wireframe_v3` and the `build.commit` supplied in `OAK3D_COMMIT` via
+  `hello`/`/healthz`. Fullscreen targets the stage only, so the banner is hidden in
+  fullscreen.
 
 ## Notes and limits
 
